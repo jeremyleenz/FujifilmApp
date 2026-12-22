@@ -1,0 +1,181 @@
+package com.fieldcamera.raw
+
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.Properties
+import java.util.UUID
+
+internal enum class Look(val id: String, val label: String, val nativeId: Int) {
+    Natural("natural", "Natural", 0),
+    Muted("muted", "Muted", 1),
+}
+
+internal data class Recipe(
+    val look: Look = Look.Natural,
+    val lookVersion: Int = CURRENT_LOOK_VERSION,
+    val colour: Float = 0f,
+    val tone: Float = 0f,
+    val strength: Float = 1f,
+    val editingEv: Float = 0f,
+) {
+    init {
+        require(lookVersion in 1..CURRENT_LOOK_VERSION)
+        require(colour in -1f..1f && tone in -1f..1f && strength in 0f..1f && editingEv in -2f..2f)
+    }
+
+    fun withStyle(
+        look: Look = this.look,
+        colour: Float = this.colour,
+        tone: Float = this.tone,
+        strength: Float = this.strength,
+    ): Recipe {
+        if (look == this.look && colour == this.colour && tone == this.tone && strength == this.strength) {
+            return this
+        }
+        return copy(
+            look = look, colour = colour, tone = tone, strength = strength, lookVersion = CURRENT_LOOK_VERSION,
+        )
+    }
+
+    fun encode() = buildString {
+        appendLine("schema=1")
+        appendLine("look=${look.id}")
+        appendLine("lookVersion=$lookVersion")
+        appendLine("colour=$colour")
+        appendLine("tone=$tone")
+        appendLine("strength=$strength")
+        appendLine("editingEv=$editingEv")
+    }
+
+    companion object {
+        const val CURRENT_LOOK_VERSION = 4
+
+        fun read(file: File): Recipe {
+            val p = properties(file)
+            require(p.getProperty("schema") == "1") { "Unsupported recipe schema" }
+            return Recipe(
+                look = Look.entries.first { it.id == p.getProperty("look") },
+                lookVersion = p.getProperty("lookVersion").toInt(),
+                colour = p.getProperty("colour").toFloat(),
+                tone = p.getProperty("tone").toFloat(),
+                strength = p.getProperty("strength").toFloat(),
+                editingEv = p.getProperty("editingEv").toFloat(),
+            )
+        }
+    }
+}
+
+internal data class CaptureMetadata(
+    val timeMs: Long,
+    val captureMs: Long,
+    val cameraId: String,
+    val width: Int,
+    val height: Int,
+    val exposureIndex: Int,
+    val exposureStep: Double,
+) {
+    fun encode() = buildString {
+        appendLine("timeMs=$timeMs")
+        appendLine("captureMs=$captureMs")
+        appendLine("cameraId=$cameraId")
+        appendLine("width=$width")
+        appendLine("height=$height")
+        appendLine("exposureIndex=$exposureIndex")
+        appendLine("exposureStep=$exposureStep")
+    }
+
+    companion object {
+        fun read(file: File): CaptureMetadata {
+            val p = properties(file)
+            return CaptureMetadata(
+                p.getProperty("timeMs").toLong(),
+                p.getProperty("captureMs").toLong(),
+                p.getProperty("cameraId"),
+                p.getProperty("width").toInt(),
+                p.getProperty("height").toInt(),
+                p.getProperty("exposureIndex").toInt(),
+                p.getProperty("exposureStep").toDouble(),
+            )
+        }
+    }
+}
+
+internal class Asset(val directory: File) {
+    val id: String get() = directory.name
+    val master: File get() = File(directory, "original.dng")
+    val captureRecipe: Recipe get() = Recipe.read(File(directory, "capture.recipe"))
+    val recipe: Recipe get() = Recipe.read(File(directory, "edit.recipe"))
+    val metadata: CaptureMetadata get() = CaptureMetadata.read(File(directory, "capture.properties"))
+}
+
+/** The capture directory becomes visible only after the DNG and both recipes are durable. */
+internal class AssetStore(private val directory: File) {
+    init {
+        check(directory.isDirectory || directory.mkdirs())
+        directory.listFiles().orEmpty().filter { it.name.startsWith(".pending-") || it.name.startsWith(".delete-") }
+            .forEach { it.deleteRecursively() }
+    }
+
+    fun begin(): Asset {
+        val pending = File(directory, ".pending-${UUID.randomUUID()}")
+        check(pending.mkdir()) { "Could not create a capture directory" }
+        return Asset(pending)
+    }
+
+    fun commit(pending: Asset, recipe: Recipe, metadata: CaptureMetadata): Asset {
+        check(pending.directory.parentFile == directory && pending.id.startsWith(".pending-"))
+        check(pending.master.isFile && pending.master.length() > 0) { "DNG is missing" }
+        writeAtomic(File(pending.directory, "capture.recipe"), recipe.encode())
+        writeAtomic(File(pending.directory, "edit.recipe"), recipe.encode())
+        writeAtomic(File(pending.directory, "capture.properties"), metadata.encode())
+        check(pending.master.setReadOnly()) { "Could not protect the original DNG" }
+        val asset = Asset(File(directory, pending.id.removePrefix(".pending-")))
+        Files.move(pending.directory.toPath(), asset.directory.toPath(), ATOMIC_MOVE)
+        return asset
+    }
+
+    fun discard(pending: Asset) {
+        check(pending.directory.parentFile == directory && pending.id.startsWith(".pending-"))
+        pending.directory.deleteRecursively()
+    }
+
+    fun list(): List<Asset> = directory.listFiles().orEmpty()
+        .filter { it.isDirectory && !it.name.startsWith(".") }
+        .map(::Asset)
+        .filter { it.master.isFile && File(it.directory, "edit.recipe").isFile }
+        .sortedByDescending { runCatching { it.metadata.timeMs }.getOrDefault(0L) }
+
+    @Synchronized
+    fun saveRecipe(asset: Asset, recipe: Recipe) {
+        check(asset.directory.parentFile == directory && asset.master.isFile)
+        writeAtomic(File(asset.directory, "edit.recipe"), recipe.encode())
+    }
+
+    @Synchronized
+    fun delete(asset: Asset) {
+        check(asset.directory.parentFile == directory && !asset.id.startsWith("."))
+        val tombstone = File(directory, ".delete-${asset.id}")
+        Files.move(asset.directory.toPath(), tombstone.toPath(), ATOMIC_MOVE)
+        tombstone.deleteRecursively()
+    }
+}
+
+internal fun writeAtomic(destination: File, text: String) {
+    val temporary = File(destination.parentFile, ".${destination.name}-${UUID.randomUUID()}")
+    try {
+        FileOutputStream(temporary).use {
+            it.write(text.toByteArray(Charsets.UTF_8))
+            it.fd.sync()
+        }
+        Files.move(temporary.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    } finally {
+        temporary.delete()
+    }
+}
+
+private fun properties(file: File) = Properties().apply {
+    file.inputStream().use(::load)
+}

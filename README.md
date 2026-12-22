@@ -6,6 +6,8 @@ The viewfinder fits the full JPEG frame in the space beside or above the control
 
 See the [roadmap](ROADMAP.md) for planned shooting controls.
 
+[Field Camera RAW](FieldCameraRaw/README.md) is a separate Android app for DNG capture, non-destructive looks, and full-resolution JPEG export.
+
 ## Build and install
 
 Use JDK 21 with Android SDK Platform 37.2 and Build Tools 36.0.0. Point `ANDROID_HOME` to the SDK or let Android Studio generate `local.properties`.

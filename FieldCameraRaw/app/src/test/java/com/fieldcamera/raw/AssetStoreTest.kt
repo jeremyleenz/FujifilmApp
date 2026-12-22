@@ -1,0 +1,86 @@
+package com.fieldcamera.raw
+
+import java.io.File
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AssetStoreTest {
+    @get:Rule val temporary = TemporaryFolder()
+    private val metadata = CaptureMetadata(123456, 240, "test-sensor", 4000, 3000, -2, 1.0 / 3.0)
+
+    @Test
+    fun repeatedEditsSurviveReopenWithoutChangingTheOriginalOrCaptureRecipe() {
+        val folder = temporary.newFolder()
+        val store = AssetStore(folder)
+        val pending = store.begin()
+        val master = byteArrayOf(73, 73, 42, 0, 8, 0, 0, 0, 23)
+        pending.master.writeBytes(master)
+        assertTrue(store.list().isEmpty())
+        val captureRecipe = Recipe(Look.Muted)
+        val asset = store.commit(pending, captureRecipe, metadata)
+        val edits = listOf(Recipe(), Recipe(Look.Muted, colour = -0.4f, tone = 0.7f), Recipe(editingEv = 0.5f))
+        for (recipe in edits) {
+            store.saveRecipe(asset, recipe)
+            val reopened = AssetStore(folder).list().single()
+            assertArrayEquals(master, reopened.master.readBytes())
+            assertEquals(captureRecipe, reopened.captureRecipe)
+            assertEquals(recipe, reopened.recipe)
+            assertEquals(metadata, reopened.metadata)
+        }
+        store.saveRecipe(asset, asset.captureRecipe)
+        assertEquals(captureRecipe, asset.recipe)
+    }
+
+    @Test
+    fun interruptedCaptureIsNeverListedAndIsCleanedOnStartup() {
+        val folder = temporary.newFolder()
+        val store = AssetStore(folder)
+        val pending = store.begin()
+        pending.master.writeBytes(byteArrayOf(1, 2))
+        assertTrue(store.list().isEmpty())
+        assertTrue(AssetStore(folder).list().isEmpty())
+        assertFalse(pending.directory.exists())
+    }
+
+    @Test
+    fun styleEditsUpgradeTheRecipeWhileKeepingTheLegacyCaptureRecipe() {
+        val folder = temporary.newFolder()
+        val store = AssetStore(folder)
+        val pending = store.begin()
+        val source = byteArrayOf(42)
+        pending.master.writeBytes(source)
+        val legacy = Recipe(lookVersion = 3, colour = 0.2f, tone = -0.3f, strength = 0.6f, editingEv = 0.2f)
+        val asset = store.commit(pending, legacy, metadata)
+        assertEquals(legacy, asset.recipe.withStyle(strength = 0.6f))
+        assertEquals(
+            legacy.copy(lookVersion = 4, colour = -0.9f, tone = 0.8f),
+            asset.recipe.withStyle(colour = -0.9f, tone = 0.8f),
+        )
+        assertEquals(legacy.copy(lookVersion = 4, look = Look.Muted), asset.recipe.withStyle(look = Look.Muted))
+        val edited = asset.recipe.withStyle(strength = 0f)
+        assertEquals(legacy.copy(lookVersion = 4, strength = 0f), edited)
+        store.saveRecipe(asset, edited)
+        val reopened = AssetStore(folder).list().single()
+        assertEquals(edited, reopened.recipe)
+        assertEquals(legacy, reopened.captureRecipe)
+        assertArrayEquals(source, reopened.master.readBytes())
+    }
+
+    @Test
+    fun deletingAnAssetKeepsAnIndependentExport() {
+        val folder = temporary.newFolder()
+        val store = AssetStore(folder)
+        val pending = store.begin()
+        pending.master.writeBytes(byteArrayOf(7))
+        val asset = store.commit(pending, Recipe(), metadata)
+        val exported = File(temporary.root, "baked.jpg").apply { writeBytes(byteArrayOf(8)) }
+        store.delete(asset)
+        assertTrue(store.list().isEmpty())
+        assertArrayEquals(byteArrayOf(8), exported.readBytes())
+    }
+}
