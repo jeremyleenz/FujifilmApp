@@ -3,5 +3,7 @@
 .idea/
 .toolchain/
 **/build/
+**/.cxx/
 local.properties
 *.iml
+__pycache__/

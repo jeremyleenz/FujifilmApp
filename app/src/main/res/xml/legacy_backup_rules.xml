@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <exclude domain="file" path="." />
     <exclude domain="sharedpref" path="captures.xml" />
 </full-backup-content>

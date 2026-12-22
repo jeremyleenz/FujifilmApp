@@ -16,16 +16,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -33,16 +30,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,55 +68,25 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal val Black = Color(0xFF101211)
-internal val Paper = Color(0xFFF7EEDD)
-internal val Amber = Color(0xFFF1CA8C)
+internal val Black = com.fieldcamera.raw.Ink
+internal val Paper = com.fieldcamera.raw.Paper
+internal val Amber = com.fieldcamera.raw.Amber
 
 @Composable
-internal fun FieldCameraTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Paper,
-            onPrimary = Black,
-            background = Black,
-            onBackground = Paper,
-            surface = Color(0xFF202320),
-            onSurface = Paper,
-        ),
-        content = content,
-    )
-}
-
-@Composable
-internal fun CameraPermissionScreen(blocked: Boolean, onRequest: () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column(
-            modifier = Modifier.align(Alignment.Center).widthIn(max = 360.dp).padding(horizontal = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(stringResource(R.string.permission_title), color = Paper, style = MaterialTheme.typography.headlineMedium)
-            Text(
-                stringResource(R.string.permission_description),
-                color = Paper.copy(alpha = 0.76f),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Button(onClick = onRequest) {
-                Text(stringResource(if (blocked) R.string.permission_settings else R.string.permission_allow))
-            }
-        }
-    }
-}
-
-@Composable
-internal fun CameraScreen() {
+internal fun JpegCameraScreen(
+    access: CameraAccess,
+    initialEv: Double,
+    onExposureChanged: (Double) -> Unit,
+    header: @Composable (enabled: Boolean) -> Unit,
+) {
     val context = LocalContext.current
-    var savedEv by rememberSaveable { mutableDoubleStateOf(0.0) }
+    val scope = rememberCoroutineScope()
+    val exposureChanged by rememberUpdatedState(onExposureChanged)
     val session = remember(context) {
-        CameraSession(context.applicationContext, savedEv) { savedEv = it }
+        CameraSession(context.applicationContext, initialEv) { exposureChanged(it) }
     }
     val preview = remember(context) {
         PreviewView(context).apply {
@@ -131,8 +97,13 @@ internal fun CameraScreen() {
     var retry by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LifecycleResumeEffect(preview, retry, lifecycleOwner = lifecycleOwner) {
-        session.bind(preview, lifecycleOwner)
-        onPauseOrDispose { session.unbind() }
+        val binding = scope.launch {
+            access.use(
+                open = { session.bind(preview, lifecycleOwner) },
+                close = { session.unbind().await() },
+            )
+        }
+        onPauseOrDispose { binding.cancel() }
     }
 
     val marker = session.focusMarker
@@ -158,27 +129,27 @@ internal fun CameraScreen() {
     }
 
     val message = notice ?: if (viewerError) R.string.photo_unavailable else null
-    BoxWithConstraints(
-        Modifier.fillMaxSize().background(Black).windowInsetsPadding(WindowInsets.safeDrawing),
-    ) {
-        val landscape = maxWidth >= 540.dp && maxWidth > maxHeight
-        if (landscape) {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(end = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxHeight())
-                CameraControls(session, onViewerError = { viewerError = true })
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(bottom = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxWidth())
-                CameraControls(session, onViewerError = { viewerError = true })
+    Column(Modifier.fillMaxSize().background(Black)) {
+        header(!session.shutterBusy)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (maxWidth >= 540.dp && maxWidth > maxHeight) {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxHeight())
+                    CameraControls(session, onViewerError = { viewerError = true })
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxWidth())
+                    CameraControls(session, onViewerError = { viewerError = true })
+                }
             }
         }
     }

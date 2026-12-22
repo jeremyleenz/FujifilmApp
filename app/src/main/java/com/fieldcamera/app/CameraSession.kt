@@ -37,7 +37,10 @@ import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Observer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -90,6 +93,7 @@ internal class CameraSession(
     private var cameraOpen by mutableStateOf(false)
     private var generation = 0
     private var binding: Binding? = null
+    private var cameraClosed = CompletableDeferred(Unit)
     private var focusJob: Job? = null
     private var desiredEv = initialEv
         set(value) {
@@ -202,7 +206,7 @@ internal class CameraSession(
         }
     }
 
-    fun unbind() {
+    fun unbind(): Deferred<Unit> {
         generation++
         preferences.unregisterOnSharedPreferenceChangeListener(photoListener)
         val active = binding
@@ -211,9 +215,20 @@ internal class CameraSession(
             clearFocusState(active)
             active.orientation.disable()
             active.view.previewStreamState.removeObservers(active.owner)
-            active.camera.cameraInfo.cameraState.removeObservers(active.owner)
+            val state = active.camera.cameraInfo.cameraState
+            state.removeObservers(active.owner)
             active.preview.setSurfaceProvider(null)
             active.provider.unbind(active.preview, active.still)
+            val closed = CompletableDeferred<Unit>()
+            cameraClosed = closed
+            state.observeForever(object : Observer<CameraState> {
+                override fun onChanged(value: CameraState) {
+                    if (value.type == CameraState.Type.CLOSED) {
+                        state.removeObserver(this)
+                        closed.complete(Unit)
+                    }
+                }
+            })
         }
         mainHandler.removeCallbacks(exposureTimeout)
         streaming = false
@@ -221,6 +236,7 @@ internal class CameraSession(
         shutterBusy = false
         exposurePending = false
         exposure = null
+        return cameraClosed
     }
 
     fun setExposureIndex(index: Int): Boolean {

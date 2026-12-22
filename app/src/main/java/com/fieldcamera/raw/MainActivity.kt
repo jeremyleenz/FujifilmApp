@@ -19,17 +19,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,7 +42,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.fieldcamera.app.CameraAccess
+import com.fieldcamera.app.JpegCameraScreen
+import com.fieldcamera.app.R
 import java.io.File
 
 internal val Ink = Color(0xff101211)
@@ -46,6 +54,7 @@ internal val Paper = Color(0xfff7efdf)
 internal val Amber = Color(0xffeac286)
 
 class RawApp : Application() {
+    internal val cameraAccess = CameraAccess()
     internal val assets by lazy { AssetStore(File(filesDir, "originals")) }
     internal val renderer by lazy { RawRenderer(File(cacheDir, "renders")) }
     internal val exports by lazy { Exports(contentResolver, File(filesDir, "pending-exports")) }
@@ -109,6 +118,8 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
     var selected by rememberSaveable { mutableStateOf("") }
     var returnTo by rememberSaveable { mutableStateOf("camera") }
     var captureLook by rememberSaveable { mutableStateOf(Look.Natural.name) }
+    var captureEv by rememberSaveable { mutableDoubleStateOf(0.0) }
+    var useJpegFallback by rememberSaveable { mutableStateOf(false) }
 
     fun openEditor(asset: Asset) {
         returnTo = screen
@@ -137,30 +148,52 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
                 val context = LocalContext.current
                 val manager = remember(context) { context.getSystemService(CameraManager::class.java) }
                 val plan = remember(manager) { runCatching { rearRawCamera(manager) }.getOrNull() }
-                if (plan != null) {
+                if (plan != null && !useJpegFallback) {
                     val newest = remember { app.assets.list().firstOrNull() }
-                    CameraScreen(
-                        app, manager, plan, Look.valueOf(captureLook), { captureLook = it.name },
-                        newest, { screen = "gallery" }, ::openEditor,
+                    RawCameraScreen(
+                        app = app,
+                        manager = manager,
+                        plan = plan,
+                        look = Look.valueOf(captureLook),
+                        initialEv = captureEv,
+                        onExposureChanged = { captureEv = it },
+                        onLook = { captureLook = it.name },
+                        latest = newest,
+                        onGallery = { screen = "gallery" },
+                        onPicture = ::openEditor,
+                        onJpegFallback = { useJpegFallback = true },
                     )
                 } else {
-                    Column(Modifier.align(Alignment.Center).padding(24.dp)) {
-                        Text("RAW capture unavailable", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "Android did not expose a compatible rear RAW sensor. You can still open saved photographs.",
-                            Modifier.padding(top = 10.dp, bottom = 14.dp), color = Paper,
+                    JpegCameraScreen(app.cameraAccess, captureEv, { captureEv = it }) { enabled ->
+                        JpegFallbackBar(
+                            enabled = enabled,
+                            onGallery = { screen = "gallery" },
+                            onRetryRaw = if (plan != null) ({ useJpegFallback = false }) else null,
                         )
-                        Button(onClick = { screen = "gallery" }) { Text("Open gallery") }
                     }
                 }
             } else {
                 Column(Modifier.align(Alignment.Center).padding(24.dp)) {
-                    Text("Camera access", style = MaterialTheme.typography.titleLarge)
-                    Text("Allow camera access to take RAW photos.", Modifier.padding(top = 10.dp, bottom = 14.dp))
-                    Button(onClick = requestCamera) { Text(if (blocked) "Open settings" else "Allow camera") }
-                    Text("Open gallery", Modifier.clickable { screen = "gallery" }.padding(vertical = 12.dp), color = Amber)
+                    Text(stringResource(R.string.permission_title), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(R.string.permission_description), Modifier.padding(top = 10.dp, bottom = 14.dp))
+                    Button(onClick = requestCamera) {
+                        Text(stringResource(if (blocked) R.string.permission_settings else R.string.permission_allow))
+                    }
+                    Text("Open RAW gallery", Modifier.clickable { screen = "gallery" }.padding(vertical = 12.dp), color = Amber)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun JpegFallbackBar(enabled: Boolean, onGallery: () -> Unit, onRetryRaw: (() -> Unit)?) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Text("JPEG fallback", color = Amber, style = MaterialTheme.typography.labelLarge)
+        Text("Photos are saved as JPEGs. RAW editing is unavailable.", style = MaterialTheme.typography.bodySmall)
+        Row {
+            TextButton(onClick = onGallery, enabled = enabled) { Text("RAW gallery") }
+            onRetryRaw?.let { TextButton(onClick = it, enabled = enabled) { Text("Retry RAW") } }
         }
     }
 }

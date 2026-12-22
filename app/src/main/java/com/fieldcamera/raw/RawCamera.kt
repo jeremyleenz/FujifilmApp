@@ -30,6 +30,9 @@ import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import com.fieldcamera.app.ExposureScale
+import com.fieldcamera.app.FocusLock
+import com.fieldcamera.app.R
 import java.io.FileOutputStream
 import java.util.concurrent.Executor
 import kotlin.math.abs
@@ -54,6 +57,22 @@ internal data class CameraPlan(
             ?.let { it.lower..it.upper } ?: 0..0
     val exposureStep: Double
         get() = controls.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
+    val exposureScale: ExposureScale?
+        get() {
+            val step = controls.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) ?: return null
+            val range = exposureRange
+            return if (0 in range && range.first < range.last && step.numerator > 0 && step.denominator > 0) {
+                ExposureScale(range, step.numerator, step.denominator)
+            } else {
+                null
+            }
+        }
+    val supportsFocusLock: Boolean
+        get() = controls.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true &&
+            (controls.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0 &&
+            (controls.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0 &&
+            controls.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+                ?.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) == true
 
     fun rotation(displayRotation: Int): Int {
         val degrees = when (displayRotation) {
@@ -120,7 +139,11 @@ internal data class CameraState(
     val busy: Boolean = false,
     val exposureIndex: Int = 0,
     val error: String? = null,
-)
+    val focusLock: FocusLock = FocusLock.Unlocked,
+    val focusNotice: Int? = null,
+) {
+    val canShoot: Boolean get() = ready && !busy && focusLock != FocusLock.Locking
+}
 
 /** All camera resources and pending Image/TotalCaptureResult pairs belong to the camera thread. */
 internal class RawCamera(
@@ -128,13 +151,16 @@ internal class RawCamera(
     private val manager: CameraManager,
     val plan: CameraPlan,
     private val store: AssetStore,
+    initialEv: Double,
     private val onPicture: (Asset) -> Unit,
 ) {
     private val thread = HandlerThread("FieldRawCamera").apply { start() }
     private val cameraThread = Handler(thread.looper)
     private val callbacks = Executor { cameraThread.post(it) }
     private val main = ContextCompat.getMainExecutor(context)
-    private val mutableState = MutableStateFlow(CameraState())
+    private val mutableState = MutableStateFlow(
+        CameraState(exposureIndex = plan.exposureScale?.indexForEv(initialEv) ?: 0),
+    )
     val state = mutableState.asStateFlow()
 
     private var generation = 0
@@ -145,21 +171,34 @@ internal class RawCamera(
     private var repeating: CaptureRequest.Builder? = null
     private var pending: Pending? = null
     private var focusGeneration = 0
+    private var focusCallback: CameraCaptureSession.CaptureCallback? = null
+    private var opening = false
+    private var disposed = false
+    private val closing = mutableSetOf<CameraDevice>()
+    private val closeListeners = mutableListOf<() -> Unit>()
 
     fun start(surface: Surface) {
         cameraThread.post {
-            closeCamera()
+            if (disposed) return@post
             mutableState.value = mutableState.value.copy(error = null)
             if (surface.isValid) open(surface, ++generation)
         }
     }
 
-    fun stop() { cameraThread.post(::closeCamera) }
+    fun stop(onClosed: () -> Unit) {
+        if (!cameraThread.post {
+                closeListeners.add(onClosed)
+                closeCamera()
+            }) {
+            // A disposed camera quits its thread only after the device closes.
+            onClosed()
+        }
+    }
 
     fun dispose() {
         cameraThread.post {
+            disposed = true
             closeCamera()
-            thread.quitSafely()
         }
     }
 
@@ -167,10 +206,12 @@ internal class RawCamera(
     private fun open(surface: Surface, token: Int) {
         if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
         try {
+            opening = true
             manager.openCamera(plan.openId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    opening = false
                     if (token != generation || !surface.isValid) {
-                        camera.close()
+                        closeDevice(camera)
                         return
                     }
                     device = camera
@@ -180,14 +221,21 @@ internal class RawCamera(
                 override fun onDisconnected(camera: CameraDevice) = cameraError(camera, token, "Rear camera disconnected.")
                 override fun onError(camera: CameraDevice, error: Int) =
                     cameraError(camera, token, "Rear camera unavailable (error $error).")
+
+                override fun onClosed(camera: CameraDevice) {
+                    closing.remove(camera)
+                    notifyClosed()
+                }
             }, cameraThread)
         } catch (error: Exception) {
+            opening = false
             failSession("Could not open the RAW camera.", error)
         }
     }
 
     private fun cameraError(camera: CameraDevice, token: Int, message: String) {
-        camera.close()
+        opening = false
+        closeDevice(camera)
         if (token == generation) failSession(message)
     }
 
@@ -252,7 +300,7 @@ internal class RawCamera(
     fun setExposure(index: Int) {
         cameraThread.post {
             val current = mutableState.value
-            if (!current.ready || current.busy) return@post
+            if (!current.canShoot) return@post
             try {
                 val next = index.coerceIn(plan.exposureRange)
                 repeating?.let { applyExposure(it, next) }
@@ -264,13 +312,27 @@ internal class RawCamera(
         }
     }
 
-    fun focus(x: Float, y: Float, rotation: Int) {
+    fun focus(x: Float, y: Float, rotation: Int, lock: Boolean = false) {
         cameraThread.post {
             if (!mutableState.value.ready || pending != null) return@post
-            val builder = repeating ?: return@post
             val capturing = session ?: return@post
+            val camera = device ?: return@post
+            val surface = preview ?: return@post
             val rect = meteringRect(x, y, rotation) ?: return@post
+            if (lock && !plan.supportsFocusLock) {
+                showFocusNotice(R.string.focus_lock_unavailable)
+                return@post
+            }
+            val token = ++focusGeneration
+            focusCallback = null
+            mutableState.value = mutableState.value.copy(
+                focusLock = if (lock) FocusLock.Locking else FocusLock.Unlocked,
+                focusNotice = null,
+                error = null,
+            )
             try {
+                cancelAutofocus()
+                val builder = request(camera, CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(surface) }
                 if ((plan.controls.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0)
                     builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
                 val modes = plan.controls.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
@@ -282,11 +344,78 @@ internal class RawCamera(
                     capturing.capture(builder.build(), null, cameraThread)
                     builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                 }
+                repeating = builder
+                if (lock) focusCallback = focusLockCallback(token)
                 repeatPreview()
-                val token = ++focusGeneration
-                cameraThread.postDelayed({ if (token == focusGeneration) resetFocus() }, 4_000)
+                cameraThread.postDelayed({
+                    if (token == focusGeneration) {
+                        if (!lock) resetFocus()
+                        else if (mutableState.value.focusLock == FocusLock.Locking) failFocusLock()
+                    }
+                }, 4_000)
             } catch (error: Exception) {
                 android.util.Log.w(TAG, "Tap metering failed", error)
+                if (lock) failFocusLock() else resetFocus()
+            }
+        }
+    }
+
+    private fun focusLockCallback(token: Int) = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            if (token != focusGeneration || mutableState.value.focusLock != FocusLock.Locking) return
+            val builder = repeating ?: return
+            val af = result.get(CaptureResult.CONTROL_AF_STATE)
+            val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+            try {
+                when {
+                    af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> failFocusLock()
+                    af != CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED -> Unit
+                    request.get(CaptureRequest.CONTROL_AE_LOCK) == true &&
+                        ae == CaptureResult.CONTROL_AE_STATE_LOCKED -> {
+                        focusCallback = null
+                        repeatPreview()
+                        mutableState.value = mutableState.value.copy(focusLock = FocusLock.Locked)
+                    }
+                    builder.get(CaptureRequest.CONTROL_AE_LOCK) != true &&
+                        (ae == CaptureResult.CONTROL_AE_STATE_CONVERGED || ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED) -> {
+                        builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                        repeatPreview()
+                    }
+                }
+            } catch (error: CameraAccessException) {
+                android.util.Log.w(TAG, "Could not hold exposure and focus", error)
+                failFocusLock()
+            }
+        }
+    }
+
+    private fun failFocusLock() {
+        resetFocus()
+        showFocusNotice(R.string.focus_lock_failed)
+    }
+
+    private fun showFocusNotice(message: Int) {
+        mutableState.value = mutableState.value.copy(focusNotice = message)
+        val token = focusGeneration
+        cameraThread.postDelayed({
+            if (token == focusGeneration && mutableState.value.focusNotice == message) {
+                mutableState.value = mutableState.value.copy(focusNotice = null)
+            }
+        }, 3_200)
+    }
+
+    private fun cancelAutofocus() {
+        val builder = repeating ?: return
+        if (builder.get(CaptureRequest.CONTROL_AF_MODE) == CaptureRequest.CONTROL_AF_MODE_AUTO) {
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            try {
+                session?.capture(builder.build(), null, cameraThread)
+            } finally {
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             }
         }
     }
@@ -300,13 +429,13 @@ internal class RawCamera(
             return
         }
         runCatching {
-            repeating?.let { previous ->
-                previous.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
-                session?.capture(previous.build(), null, cameraThread)
-            }
+            focusGeneration++
+            focusCallback = null
+            cancelAutofocus()
             repeating = request(camera, CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(activeSurface) }
             repeatPreview()
-        }.onFailure { android.util.Log.w(TAG, "Could not restore continuous focus", it) }
+            mutableState.value = mutableState.value.copy(focusLock = FocusLock.Unlocked)
+        }.onFailure { failSession("Could not restore continuous focus.", it as? Exception) }
     }
 
     private fun meteringRect(x: Float, y: Float, rotation: Int): MeteringRectangle? {
@@ -338,7 +467,7 @@ internal class RawCamera(
             val activeSession = session ?: return@post
             val output = reader ?: return@post
             val current = mutableState.value
-            if (!current.ready || current.busy) return@post
+            if (!current.canShoot) return@post
             val shot = Pending(recipe, rotation, started, System.currentTimeMillis(), current.exposureIndex)
             pending = shot
             mutableState.value = current.copy(busy = true, error = null)
@@ -349,6 +478,7 @@ internal class RawCamera(
                         set(CaptureRequest.CONTROL_AF_MODE, settings.get(CaptureRequest.CONTROL_AF_MODE))
                         set(CaptureRequest.CONTROL_AF_REGIONS, settings.get(CaptureRequest.CONTROL_AF_REGIONS))
                         set(CaptureRequest.CONTROL_AE_REGIONS, settings.get(CaptureRequest.CONTROL_AE_REGIONS))
+                        if (current.focusLock == FocusLock.Locked) set(CaptureRequest.CONTROL_AE_LOCK, true)
                     }
                 }
                 activeSession.capture(still.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -438,7 +568,7 @@ internal class RawCamera(
 
     private fun repeatPreview() {
         val builder = repeating ?: return
-        session?.setRepeatingRequest(builder.build(), null, cameraThread)
+        session?.setRepeatingRequest(builder.build(), focusCallback, cameraThread)
     }
 
     private fun failCapture(message: String, error: Exception? = null) {
@@ -462,16 +592,29 @@ internal class RawCamera(
     private fun closeCamera() {
         generation++
         focusGeneration++
+        focusCallback = null
         finishCapture()
         session?.close()
         session = null
-        device?.close()
+        device?.let(::closeDevice)
         device = null
         reader?.close()
         reader = null
         preview = null
         repeating = null
-        mutableState.value = mutableState.value.copy(ready = false)
+        mutableState.value = mutableState.value.copy(ready = false, focusLock = FocusLock.Unlocked, focusNotice = null)
+        notifyClosed()
+    }
+
+    private fun closeDevice(camera: CameraDevice) {
+        if (closing.add(camera)) camera.close()
+    }
+
+    private fun notifyClosed() {
+        if (opening || device != null || closing.isNotEmpty()) return
+        closeListeners.forEach { listener -> main.execute(listener) }
+        closeListeners.clear()
+        if (disposed) thread.quitSafely()
     }
 
     private class Pending(

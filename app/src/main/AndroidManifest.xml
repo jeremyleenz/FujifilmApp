@@ -4,6 +4,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
     <application
+        android:name="com.fieldcamera.raw.RawApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/legacy_backup_rules"
@@ -11,7 +12,7 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.FieldCamera">
         <activity
-            android:name=".MainActivity"
+            android:name="com.fieldcamera.raw.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

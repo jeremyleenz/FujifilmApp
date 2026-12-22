@@ -2,7 +2,7 @@
 
 ## Next milestone
 
-- [ ] Validate AE/AF lock and full-JPEG framing on the Pixel 9 Pro. Confirm that focus and exposure hold after recomposing, a tap releases the lock, and all four preview edges match the saved JPEG in both orientations. Run the rest of the [device checklist](README.md#pixel-9-pro-checklist).
+- [ ] Validate the combined app on the Pixel 9 Pro. Confirm that AE/AF lock holds during RAW capture, a tap releases it, existing DNGs reopen after the update, and exported JPEG framing matches the viewfinder in both orientations. Check direct JPEG capture and camera handoff on the [fallback path](README.md#pixel-9-pro-checklist).
 
 ## Planned shooting controls
 

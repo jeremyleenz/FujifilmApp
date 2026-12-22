@@ -1,27 +1,33 @@
 # Field Camera
 
-Field Camera is a rear-camera Android app built with Kotlin, Compose, Material 3, and CameraX. Swipe right on the EV dial to brighten the scene, swipe left to darken it, and tap the dial to reset. Tap the viewfinder to focus and meter. Touch and hold a subject until **AE/AF lock** appears to hold exposure and focus while you recompose. Tap the image to release the lock and meter at the new point. The thumbnail opens the latest JPEG in an installed photo viewer.
+Field Camera is a rear-camera Android app built with Kotlin, Compose, and Material 3. It uses Camera2 to capture editable DNGs on compatible cameras. When RAW capture is unavailable, a labelled CameraX fallback saves camera JPEGs to Photos.
 
-The viewfinder fits the full JPEG frame in the space beside or above the controls. CameraX matches preview and capture to their largest shared sensor area and selects the highest-resolution still stream it can bind. JPEGs are saved in `Pictures/Field Camera` through MediaStore.
+## Shoot and edit
 
-See the [roadmap](ROADMAP.md) for planned shooting controls.
+1. Choose **Natural** or **Muted** in the viewfinder. Swipe the EV dial right or left to adjust capture exposure, or tap it to reset.
+2. Tap the viewfinder to focus and meter. On supported cameras, hold until **AE/AF lock** appears and recompose. Tap again to release the lock and meter at the new point.
+3. Press the shutter. With RAW available, Field Camera saves one editable photograph and opens it in the editor. Change the look, Colour/Tone, strength, or editing exposure. Press **Hold to compare** to see the base at the same editing exposure.
+4. Tap **Export JPEG** to save a full-resolution copy or **Export DNG** to share the original with another editor. Reopen the photograph from Field Camera's thumbnail or gallery to keep editing and export again.
 
-[Field Camera RAW](FieldCameraRaw/README.md) is a separate Android app for DNG capture, non-destructive looks, and full-resolution JPEG export.
+JPEG fallback saves a JPEG immediately to `Pictures/Field Camera` through MediaStore. Its thumbnail opens the JPEG in a photo viewer. The fallback banner explains that RAW editing is unavailable for these captures.
+
+The app updates the earlier Field Camera RAW package (`com.fieldcamera.raw`) and reuses its private originals and recipes. Photos previously saved by the original JPEG app are still available in Photos. [RAW pipeline](RAW_PIPELINE.md) · [Roadmap](ROADMAP.md)
 
 ## Build and install
 
-Use JDK 21 with Android SDK Platform 37.2 and Build Tools 36.0.0. Point `ANDROID_HOME` to the SDK or let Android Studio generate `local.properties`.
+Use JDK 21, Android SDK Platform 37.2, Build Tools 36.0.0, NDK 28.2.13676358, and CMake 3.22.1. Point `ANDROID_HOME` to the SDK or let Android Studio generate `local.properties`.
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app supports Android 10 (API 29) and later.
+The app supports Android 10 (API 29) and later on arm64 devices.
 
 ## Pixel 9 Pro checklist
 
-- Deny camera permission, then grant it and confirm the viewfinder recovers after backgrounding, locking, and returning from the photo viewer.
-- Aim at a steady, evenly lit scene. Swipe to both EV limits and check the signed steps, haptics, and visible brightness change. Tap to reset. Shoot immediately after a swipe, then compare the JPEGs at negative, zero, and positive EV.
-- Touch and hold a near subject against a bright background. Wait for **AE/AF lock**, recompose toward a distant or darker subject, and take a shot. Confirm exposure and focus hold. Tap the distant subject to release the lock and meter again.
-- Put a visible object just inside each edge of the live image and shoot in portrait and landscape. Compare all four edges in each JPEG and check dimensions and orientation. Confirm the thumbnail survives a relaunch.
+- Install over Field Camera RAW and reopen an existing DNG and recipe. Capture a new DNG, return to the camera, background the app, and reopen it.
+- Swipe to both EV limits and check the signed steps, haptics, and brightness change. Tap to reset. Shoot immediately after changing EV and compare the exported JPEGs.
+- Hold on a near subject until **AE/AF lock** appears, recompose, and shoot. Confirm exposure and focus hold. Tap the distant subject to unlock and meter again.
+- Compare the frame edges and orientation in portrait and landscape. Switch looks live, then drag Strength and hold **Hold to compare** in the editor. Export a JPEG and reopen the DNG to keep editing.
+- On a device without RAW, verify the JPEG fallback banner, MediaStore save, full-frame CameraX preview, and latest-photo thumbnail. If RAW session creation fails on a compatible device, use the fallback and then retry RAW to check the camera handoff.

@@ -245,7 +245,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                     val rendered = app.renderer.fullSize(asset, recipe, temporary)
                     val uri = withContext(Dispatchers.IO) { app.exports.jpeg(asset, rendered.file) }
                     lastExport = uri to "image/jpeg"
-                    status = "Saved JPEG · ${rendered.width} × ${rendered.height} · ${formatTime(rendered.renderMs)} render"
+                    status = "Saved JPEG copy · ${rendered.width} × ${rendered.height} · ${formatTime(rendered.renderMs)} render"
                 } else {
                     val uri = withContext(Dispatchers.IO) { app.exports.dng(asset) }
                     lastExport = uri to "image/x-adobe-dng"
