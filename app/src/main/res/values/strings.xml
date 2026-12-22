@@ -8,6 +8,15 @@
     <string name="camera_starting">Starting camera</string>
     <string name="camera_unavailable">Rear camera unavailable</string>
     <string name="camera_retry">Retry</string>
+    <string name="viewfinder">Viewfinder</string>
+    <string name="focus_at_center">Focus at center</string>
+    <string name="focus_lock_at_center">Lock exposure and focus at center</string>
+    <string name="focus_locking">Locking AE/AF…</string>
+    <string name="focus_locked">AE/AF lock</string>
+    <string name="focus_releasing">Releasing AE/AF…</string>
+    <string name="focus_release_failed">Tap the viewfinder to release the lock</string>
+    <string name="focus_lock_unavailable">AE/AF lock is unavailable on this camera.</string>
+    <string name="focus_lock_failed">Couldn’t lock exposure and focus. Try again.</string>
     <string name="capture">Take photo</string>
     <string name="capturing">Taking photo</string>
     <string name="capture_failed">Couldn’t save photo.</string>

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -47,8 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -62,6 +62,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -123,7 +125,7 @@ internal fun CameraScreen() {
     val preview = remember(context) {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            scaleType = PreviewView.ScaleType.FIT_CENTER
         }
     }
     var retry by remember { mutableIntStateOf(0) }
@@ -134,9 +136,9 @@ internal fun CameraScreen() {
     }
 
     val marker = session.focusMarker
-    if (marker != null) {
+    if (marker?.confirmed != null) {
         LaunchedEffect(marker) {
-            delay(if (marker.confirmed == null) 4_000 else 950)
+            delay(950)
             session.dismissFocus(marker)
         }
     }
@@ -155,61 +157,114 @@ internal fun CameraScreen() {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Black)) {
+    val message = notice ?: if (viewerError) R.string.photo_unavailable else null
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Black).windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
         val landscape = maxWidth >= 540.dp && maxWidth > maxHeight
-        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().pointerInput(session) {
-            detectTapGestures { position -> session.focusAt(position) }
-        })
-        if (marker != null) FocusReticle(marker)
-
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(66.dp)
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent))),
-        )
-        val blackScrim = Color.Black.copy(alpha = 0.86f)
         if (landscape) {
-            Box(
-                Modifier.align(Alignment.CenterEnd).width(340.dp).fillMaxHeight()
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, blackScrim))),
-            )
-        } else {
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(238.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, blackScrim))),
-            )
-        }
-
-        if (!session.ready) {
-            CameraStatus(
-                unavailable = session.cameraUnavailable,
-                onRetry = { retry++ },
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-
-        Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            Column(
-                modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Row(
+                modifier = Modifier.fillMaxSize().padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (notice != null || viewerError) {
-                    val text = stringResource(notice ?: R.string.photo_unavailable)
-                    Surface(
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        shape = RoundedCornerShape(12.dp),
-                        color = Black.copy(alpha = 0.94f),
-                    ) {
-                        Text(text, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = Paper)
-                    }
-                }
+                Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxHeight())
+                CameraControls(session, onViewerError = { viewerError = true })
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxWidth())
                 CameraControls(session, onViewerError = { viewerError = true })
             }
         }
+    }
+}
+
+@Composable
+private fun Viewfinder(
+    preview: PreviewView,
+    session: CameraSession,
+    message: Int?,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalHapticFeedback.current
+    val viewfinderLabel = stringResource(R.string.viewfinder)
+    val focusLabel = stringResource(R.string.focus_at_center)
+    val lockLabel = stringResource(R.string.focus_lock_at_center)
+    val lockStatus = when (session.focusLock) {
+        FocusLock.Unlocked -> null
+        FocusLock.Locking -> R.string.focus_locking
+        FocusLock.Locked -> R.string.focus_locked
+        FocusLock.Releasing -> R.string.focus_releasing
+        FocusLock.ReleaseFailed -> R.string.focus_release_failed
+    }
+    Box(modifier.clipToBounds()) {
+        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+        Box(
+            Modifier.fillMaxSize().semantics {
+                contentDescription = viewfinderLabel
+                if (session.ready) {
+                    onClick(focusLabel) {
+                        session.focusAt(Offset(preview.width / 2f, preview.height / 2f))
+                    }
+                    onLongClick(lockLabel) {
+                        session.focusAt(Offset(preview.width / 2f, preview.height / 2f), lock = true)
+                    }
+                }
+            }.pointerInput(session, haptics) {
+                detectTapGestures(
+                    onTap = { position -> session.focusAt(position) },
+                    onLongPress = { position ->
+                        if (session.focusAt(position, lock = true)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    },
+                )
+            },
+        )
+        session.focusMarker?.let { FocusReticle(it) }
+        if (lockStatus != null) {
+            ViewfinderStatus(
+                text = stringResource(lockStatus),
+                modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                color = if (session.focusLock == FocusLock.Locked) Amber else Paper,
+            )
+        }
+        if (message != null) {
+            ViewfinderStatus(
+                text = stringResource(message),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+            )
+        }
+        if (!session.ready) {
+            CameraStatus(
+                unavailable = session.cameraUnavailable,
+                onRetry = onRetry,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewfinderStatus(text: String, modifier: Modifier, color: Color = Paper) {
+    Surface(
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(12.dp),
+        color = Black.copy(alpha = 0.9f),
+    ) {
+        Text(
+            text,
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            color = color,
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelMedium,
+        )
     }
 }
 
@@ -239,31 +294,41 @@ private fun CameraControls(session: CameraSession, onViewerError: () -> Unit) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val exposure = session.exposure
-    ExposureDial(
-        exposure = exposure,
-        enabled = session.ready && !session.shutterBusy,
-        onAdjust = { if (session.setExposureIndex(it)) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick) },
-        onReset = { if (session.resetExposure()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) },
+    Column(
         modifier = Modifier.widthIn(max = 252.dp).fillMaxWidth(),
-    )
-    Box(Modifier.widthIn(max = 252.dp).fillMaxWidth().height(82.dp)) {
-        val uri = session.latestPhoto
-        if (uri != null) {
-            LatestPhoto(uri, Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "image/jpeg")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ExposureDial(
+            exposure = exposure,
+            enabled = session.shootingControlsEnabled,
+            onAdjust = {
+                if (session.setExposureIndex(it)) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            },
+            onReset = {
+                if (session.resetExposure()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Box(Modifier.fillMaxWidth().height(82.dp)) {
+            val uri = session.latestPhoto
+            if (uri != null) {
+                LatestPhoto(uri, Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "image/jpeg")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    if (runCatching { context.startActivity(intent) }.isFailure) onViewerError()
                 }
-                if (runCatching { context.startActivity(intent) }.isFailure) onViewerError()
             }
-        }
 
-        Shutter(
-            enabled = session.ready && !session.shutterBusy,
-            busy = session.shutterBusy,
-            modifier = Modifier.align(Alignment.Center),
-        ) {
-            if (session.capture()) haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            Shutter(
+                enabled = session.shootingControlsEnabled,
+                busy = session.shutterBusy,
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                if (session.capture()) haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            }
         }
     }
 }

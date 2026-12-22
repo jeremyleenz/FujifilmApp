@@ -1,8 +1,10 @@
 # Field Camera
 
-Field Camera is a rear-camera Android app built with Kotlin, Compose, Material 3, and CameraX. Swipe right on the EV dial to brighten the scene, swipe left to darken it, and tap the dial to reset. Tap the viewfinder to focus and meter. The thumbnail opens the latest JPEG in an installed photo viewer.
+Field Camera is a rear-camera Android app built with Kotlin, Compose, Material 3, and CameraX. Swipe right on the EV dial to brighten the scene, swipe left to darken it, and tap the dial to reset. Tap the viewfinder to focus and meter. Touch and hold a subject until **AE/AF lock** appears to hold exposure and focus while you recompose. Tap the image to release the lock and meter at the new point. The thumbnail opens the latest JPEG in an installed photo viewer.
 
-The viewfinder fills the screen. On displays taller or wider than the camera frame, it shows a center crop of the uncropped JPEG. CameraX selects the highest-resolution still stream it can bind alongside preview. JPEGs are saved in `Pictures/Field Camera` through MediaStore.
+The viewfinder fits the full JPEG frame in the space beside or above the controls. CameraX matches preview and capture to their largest shared sensor area and selects the highest-resolution still stream it can bind. JPEGs are saved in `Pictures/Field Camera` through MediaStore.
+
+See the [roadmap](ROADMAP.md) for planned shooting controls.
 
 ## Build and install
 
@@ -19,5 +21,5 @@ The app supports Android 10 (API 29) and later.
 
 - Deny camera permission, then grant it and confirm the viewfinder recovers after backgrounding, locking, and returning from the photo viewer.
 - Aim at a steady, evenly lit scene. Swipe to both EV limits and check the signed steps, haptics, and visible brightness change. Tap to reset. Shoot immediately after a swipe, then compare the JPEGs at negative, zero, and positive EV.
-- Tap a near subject and then a distant one. Check the reticle and the resulting focus at each distance.
-- Shoot in portrait and landscape. Check the thumbnail, JPEG dimensions, orientation, and location in `Pictures/Field Camera`. Confirm the thumbnail survives a relaunch.
+- Touch and hold a near subject against a bright background. Wait for **AE/AF lock**, recompose toward a distant or darker subject, and take a shot. Confirm exposure and focus hold. Tap the distant subject to release the lock and meter again.
+- Put a visible object just inside each edge of the live image and shoot in portrait and landscape. Compare all four edges in each JPEG and check dimensions and orientation. Confirm the thumbnail survives a relaunch.

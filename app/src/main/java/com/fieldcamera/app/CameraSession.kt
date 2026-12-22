@@ -3,14 +3,18 @@ package com.fieldcamera.app
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Rational
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -18,6 +22,8 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -27,15 +33,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal data class FocusMarker(val position: Offset, val confirmed: Boolean? = null)
+
+internal enum class FocusLock {
+    Unlocked,
+    Locking,
+    Locked,
+    Releasing,
+    ReleaseFailed,
+}
 
 /** Main-thread state for a single shooting screen. */
 internal class CameraSession(
@@ -45,6 +65,7 @@ internal class CameraSession(
 ) {
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = MainScope()
     private val preferences = context.getSharedPreferences("captures", Context.MODE_PRIVATE)
     private val photoListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == LAST_PHOTO) latestPhoto = readLastPhoto()
@@ -58,6 +79,8 @@ internal class CameraSession(
         private set
     var focusMarker by mutableStateOf<FocusMarker?>(null)
         private set
+    var focusLock by mutableStateOf(FocusLock.Unlocked)
+        private set
     var notice by mutableStateOf<Int?>(null)
         private set
     var shutterBusy by mutableStateOf(false)
@@ -67,6 +90,7 @@ internal class CameraSession(
     private var cameraOpen by mutableStateOf(false)
     private var generation = 0
     private var binding: Binding? = null
+    private var focusJob: Job? = null
     private var desiredEv = initialEv
         set(value) {
             field = value
@@ -82,6 +106,10 @@ internal class CameraSession(
     }
 
     val ready: Boolean get() = streaming && cameraOpen && !cameraUnavailable
+
+    val shootingControlsEnabled: Boolean
+        get() = ready && !shutterBusy &&
+            (focusLock == FocusLock.Unlocked || focusLock == FocusLock.Locked)
 
     fun bind(view: PreviewView, owner: LifecycleOwner) {
         val request = ++generation
@@ -105,6 +133,7 @@ internal class CameraSession(
     }
 
     private fun attach(provider: ProcessCameraProvider, view: PreviewView, owner: LifecycleOwner) {
+        val rotation = view.display?.rotation ?: Surface.ROTATION_0
         val preview = Preview.Builder()
             .setResolutionSelector(
                 ResolutionSelector.Builder()
@@ -115,7 +144,7 @@ internal class CameraSession(
         val still = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setJpegQuality(100)
-            .setTargetRotation(view.display?.rotation ?: Surface.ROTATION_0)
+            .setTargetRotation(rotation)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
@@ -125,7 +154,16 @@ internal class CameraSession(
             )
             .build()
 
-        val camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, still)
+        // FIT keeps the largest sensor area shared by the streams, regardless of screen aspect.
+        val viewPort = ViewPort.Builder(Rational(4, 3), rotation)
+            .setScaleType(ViewPort.FIT)
+            .build()
+        val useCases = UseCaseGroup.Builder()
+            .setViewPort(viewPort)
+            .addUseCase(preview)
+            .addUseCase(still)
+            .build()
+        val camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, useCases)
         val active = Binding(provider, view, owner, preview, still, camera)
         binding = active
         exposure = camera.cameraInfo.exposureState.let { state ->
@@ -150,6 +188,7 @@ internal class CameraSession(
         camera.cameraInfo.cameraState.observe(owner) { state ->
             cameraOpen = state.type == CameraState.Type.OPEN
             cameraUnavailable = state.error != null
+            if (!cameraOpen) clearFocusState(active)
             restoreExposureWhenReady(active)
         }
         preview.setSurfaceProvider(view.surfaceProvider)
@@ -169,6 +208,7 @@ internal class CameraSession(
         val active = binding
         binding = null
         if (active != null) {
+            clearFocusState(active)
             active.orientation.disable()
             active.view.previewStreamState.removeObservers(active.owner)
             active.camera.cameraInfo.cameraState.removeObservers(active.owner)
@@ -181,7 +221,6 @@ internal class CameraSession(
         shutterBusy = false
         exposurePending = false
         exposure = null
-        focusMarker = null
     }
 
     fun setExposureIndex(index: Int): Boolean {
@@ -196,7 +235,7 @@ internal class CameraSession(
 
     private fun changeExposure(setting: ExposureSetting): Boolean {
         val active = binding ?: return false
-        if (!ready || shutterBusy || setting == exposure) return false
+        if (!shootingControlsEnabled || setting == exposure) return false
         desiredEv = setting.ev
         notice = null
         applyExposure(active, setting)
@@ -227,23 +266,95 @@ internal class CameraSession(
         }, mainExecutor)
     }
 
-    fun focusAt(position: Offset) {
-        val active = binding ?: return
-        if (!ready) return
+    fun focusAt(position: Offset, lock: Boolean = false): Boolean {
+        val active = binding ?: return false
+        if (!ready || shutterBusy || !active.isInViewfinder(position)) return false
+        if (lock && !active.supportsFocusLock) {
+            notice = R.string.focus_lock_unavailable
+            return false
+        }
+
         val point = active.view.meteringPointFactory.createPoint(position.x, position.y)
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-            .setAutoCancelDuration(4, TimeUnit.SECONDS)
-            .build()
-        if (!active.camera.cameraInfo.isFocusMeteringSupported(action)) return
+        val focusAndExposure = FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        val action = FocusMeteringAction.Builder(point, focusAndExposure).apply {
+            if (lock) {
+                setLockingMode(focusAndExposure)
+                disableAutoCancel()
+            } else {
+                setAutoCancelDuration(4, TimeUnit.SECONDS)
+            }
+        }.build()
+        if (!active.camera.cameraInfo.isFocusMeteringSupported(action)) {
+            if (lock) notice = R.string.focus_lock_unavailable
+            return false
+        }
+
+        val releasePreviousLock = focusLock != FocusLock.Unlocked
+        focusJob?.cancel()
         val marker = FocusMarker(position)
         focusMarker = marker
-        val future = active.camera.cameraControl.startFocusAndMetering(action)
-        future.addListener({
-            if (binding === active && focusMarker === marker) {
-                val focused = runCatching { future.get().isFocusSuccessful }.getOrDefault(false)
-                focusMarker = marker.copy(confirmed = focused)
+        notice = null
+        focusLock = when {
+            lock -> FocusLock.Locking
+            releasePreviousLock -> FocusLock.Releasing
+            else -> FocusLock.Unlocked
+        }
+        focusJob = scope.launch {
+            val control = active.camera.cameraControl
+            if (releasePreviousLock && !releaseMetering(active)) {
+                focusLock = FocusLock.ReleaseFailed
+                focusMarker = marker.copy(confirmed = false)
+                return@launch
             }
-        }, mainExecutor)
+            if (!lock) focusLock = FocusLock.Unlocked
+
+            val focused = try {
+                withTimeoutOrNull(6_000) {
+                    control.startFocusAndMetering(action).await().isFocusSuccessful
+                } ?: false
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not focus and meter", error)
+                false
+            }
+
+            if (lock) {
+                if (focused) {
+                    focusLock = FocusLock.Locked
+                } else {
+                    focusLock = FocusLock.Releasing
+                    focusLock = if (releaseMetering(active)) {
+                        notice = R.string.focus_lock_failed
+                        FocusLock.Unlocked
+                    } else {
+                        FocusLock.ReleaseFailed
+                    }
+                }
+            }
+            focusMarker = marker.copy(confirmed = focused)
+        }
+        return true
+    }
+
+    private suspend fun releaseMetering(active: Binding): Boolean = try {
+        withTimeoutOrNull(2_000) {
+            active.camera.cameraControl.cancelFocusAndMetering().await()
+            true
+        } ?: false
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w(TAG, "Could not release focus and metering", error)
+        false
+    }
+
+    private fun clearFocusState(active: Binding) {
+        focusJob?.cancel()
+        focusJob = null
+        if (focusLock != FocusLock.Unlocked) active.camera.cameraControl.cancelFocusAndMetering()
+        focusLock = FocusLock.Unlocked
+        focusMarker = null
     }
 
     fun dismissFocus(marker: FocusMarker) {
@@ -252,7 +363,7 @@ internal class CameraSession(
 
     fun capture(): Boolean {
         val active = binding ?: return false
-        if (!ready || shutterBusy) return false
+        if (!shootingControlsEnabled) return false
         shutterBusy = true
         notice = null
         if (exposurePending) {
@@ -315,6 +426,27 @@ internal class CameraSession(
     ) {
         var exposureRequest = 0
         var appliedExposure = 0
+
+        val supportsFocusLock: Boolean
+            get() = Camera2Interop.getCameraCharacteristics(camera.cameraInfo).let { characteristics ->
+                characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true &&
+                    (characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0 &&
+                    (characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0 &&
+                    characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+                        ?.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) == true
+            }
+
+        fun isInViewfinder(point: Offset): Boolean {
+            val crop = preview.resolutionInfo?.cropRect ?: return false
+            val rotation = view.display?.rotation ?: Surface.ROTATION_0
+            val swapAxes = camera.cameraInfo.getSensorRotationDegrees(rotation) % 180 != 0
+            return point in fittedFrame(
+                view.width,
+                view.height,
+                if (swapAxes) crop.height() else crop.width(),
+                if (swapAxes) crop.width() else crop.height(),
+            )
+        }
 
         val orientation = object : OrientationEventListener(view.context) {
             override fun onOrientationChanged(orientation: Int) {
