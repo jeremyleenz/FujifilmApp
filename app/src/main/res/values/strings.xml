@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Field Camera</string>
+    <string name="permission_title">Camera access</string>
+    <string name="permission_description">Allow access to the rear camera to take photos.</string>
+    <string name="permission_allow">Allow camera</string>
+    <string name="permission_settings">Open settings</string>
+    <string name="camera_starting">Starting camera</string>
+    <string name="camera_unavailable">Rear camera unavailable</string>
+    <string name="camera_retry">Retry</string>
+    <string name="capture">Take photo</string>
+    <string name="capturing">Taking photo</string>
+    <string name="capture_failed">Couldn’t save photo.</string>
+    <string name="exposure_settling">Exposure is still settling. Tap the shutter to try again.</string>
+    <string name="exposure_failed">Couldn’t apply exposure compensation.</string>
+    <string name="exposure_label">Exposure compensation</string>
+    <string name="exposure_unavailable">Exposure compensation unavailable</string>
+    <string name="exposure_unit">EV</string>
+    <string name="exposure_reset">Reset exposure</string>
+    <string name="exposure_increase">Increase exposure</string>
+    <string name="exposure_decrease">Decrease exposure</string>
+    <string name="latest_photo">View latest photo</string>
+    <string name="photo_unavailable">Couldn’t open photo.</string>
+</resources>
