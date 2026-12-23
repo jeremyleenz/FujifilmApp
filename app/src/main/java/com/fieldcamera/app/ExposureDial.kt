@@ -4,8 +4,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -50,6 +46,8 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
+private val TickSpacing = 18.dp
+
 @Composable
 internal fun ExposureDial(
     exposure: ExposureSetting?,
@@ -67,7 +65,7 @@ internal fun ExposureDial(
     val resetLabel = stringResource(R.string.exposure_reset)
     val increaseLabel = stringResource(R.string.exposure_increase)
     val decreaseLabel = stringResource(R.string.exposure_decrease)
-    val pixelsPerStep = with(LocalDensity.current) { 18.dp.toPx() }
+    val pixelsPerStep = with(LocalDensity.current) { TickSpacing.toPx() }
     var dragPosition by remember(scale) { mutableFloatStateOf(0f) }
     val drag = rememberDraggableState { delta ->
         if (scale != null) {
@@ -78,7 +76,6 @@ internal fun ExposureDial(
             if (next != previous) onAdjust(next)
         }
     }
-    val shape = RoundedCornerShape(18.dp)
     val selectedColor = when {
         scale == null -> Paper.copy(alpha = 0.46f)
         index == 0 -> Paper
@@ -86,9 +83,7 @@ internal fun ExposureDial(
     }
 
     Column(
-        modifier = modifier.clip(shape)
-            .background(Black.copy(alpha = 0.9f))
-            .border(1.dp, Paper.copy(alpha = 0.18f), shape)
+        modifier = modifier
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 if (scale != null) {
@@ -176,7 +171,7 @@ private fun ExposureTicks(scale: ExposureScale?, index: Int, selectedColor: Colo
     )
     Canvas(Modifier.fillMaxWidth().height(24.dp)) {
         val centerX = size.width / 2
-        val spacing = 14.dp.toPx()
+        val spacing = TickSpacing.toPx()
         val baseline = size.height - 4.dp.toPx()
         val first = floor(position - centerX / spacing).toInt()
         val last = ceil(position + centerX / spacing).toInt()

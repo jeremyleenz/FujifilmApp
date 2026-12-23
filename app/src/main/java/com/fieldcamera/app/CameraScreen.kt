@@ -4,26 +4,17 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Size
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,7 +71,7 @@ internal fun JpegCameraScreen(
     access: CameraAccess,
     initialEv: Double,
     onExposureChanged: (Double) -> Unit,
-    header: @Composable (enabled: Boolean) -> Unit,
+    options: @Composable (enabled: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -129,30 +120,35 @@ internal fun JpegCameraScreen(
     }
 
     val message = notice ?: if (viewerError) R.string.photo_unavailable else null
-    Column(Modifier.fillMaxSize().background(Black)) {
-        header(!session.shutterBusy)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            if (maxWidth >= 540.dp && maxWidth > maxHeight) {
-                Row(
-                    modifier = Modifier.fillMaxSize().padding(end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxHeight())
-                    CameraControls(session, onViewerError = { viewerError = true })
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(bottom = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Viewfinder(preview, session, message, { retry++ }, Modifier.weight(1f).fillMaxWidth())
-                    CameraControls(session, onViewerError = { viewerError = true })
+    val haptics = LocalHapticFeedback.current
+    CaptureLayout(
+        viewfinder = { Viewfinder(preview, session, message, { retry++ }, it) },
+        exposure = session.exposure,
+        enabled = session.shootingControlsEnabled,
+        busy = session.shutterBusy,
+        onAdjust = {
+            if (session.setExposureIndex(it)) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+        },
+        onReset = {
+            if (session.resetExposure()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        },
+        shutterLabel = stringResource(if (session.shutterBusy) R.string.capturing else R.string.capture),
+        onCapture = {
+            if (session.capture()) haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        },
+        gallery = {
+            session.latestPhoto?.let { uri ->
+                LatestPhoto(uri) {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "image/jpeg")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    if (runCatching { context.startActivity(intent) }.isFailure) viewerError = true
                 }
             }
-        }
-    }
+        },
+        options = { options(!session.shutterBusy) },
+    )
 }
 
 @Composable
@@ -261,75 +257,7 @@ private fun CameraStatus(unavailable: Boolean, onRetry: () -> Unit, modifier: Mo
 }
 
 @Composable
-private fun CameraControls(session: CameraSession, onViewerError: () -> Unit) {
-    val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
-    val exposure = session.exposure
-    Column(
-        modifier = Modifier.widthIn(max = 252.dp).fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        ExposureDial(
-            exposure = exposure,
-            enabled = session.shootingControlsEnabled,
-            onAdjust = {
-                if (session.setExposureIndex(it)) haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-            },
-            onReset = {
-                if (session.resetExposure()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Box(Modifier.fillMaxWidth().height(82.dp)) {
-            val uri = session.latestPhoto
-            if (uri != null) {
-                LatestPhoto(uri, Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "image/jpeg")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    if (runCatching { context.startActivity(intent) }.isFailure) onViewerError()
-                }
-            }
-
-            Shutter(
-                enabled = session.shootingControlsEnabled,
-                busy = session.shutterBusy,
-                modifier = Modifier.align(Alignment.Center),
-            ) {
-                if (session.capture()) haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Shutter(enabled: Boolean, busy: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val label = stringResource(if (busy) R.string.capturing else R.string.capture)
-    val alpha by animateFloatAsState(if (enabled) 1f else 0.55f, label = "Shutter availability")
-    Box(
-        modifier.size(78.dp)
-            .clip(CircleShape)
-            .border(1.5.dp, Paper.copy(alpha = alpha), CircleShape)
-            .semantics { contentDescription = label }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(65.dp).background(Paper.copy(alpha = alpha), CircleShape))
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = Black,
-                trackColor = Color.Transparent,
-                strokeWidth = 2.dp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LatestPhoto(uri: Uri, modifier: Modifier, onClick: () -> Unit) {
+private fun LatestPhoto(uri: Uri, onClick: () -> Unit) {
     val resolver = LocalContext.current.contentResolver
     val thumbnail by produceState<ImageBitmap?>(initialValue = null, uri, resolver) {
         value = null
@@ -343,13 +271,13 @@ private fun LatestPhoto(uri: Uri, modifier: Modifier, onClick: () -> Unit) {
         bitmap = bitmap,
         contentDescription = stringResource(R.string.latest_photo),
         contentScale = ContentScale.Crop,
-        modifier = modifier.size(54.dp).clip(shape).border(1.dp, Paper.copy(alpha = 0.45f), shape)
+        modifier = Modifier.size(54.dp).clip(shape).border(1.dp, Paper.copy(alpha = 0.45f), shape)
             .clickable(role = Role.Button, onClick = onClick),
     )
 }
 
 @Composable
-private fun FocusReticle(marker: FocusMarker) {
+internal fun FocusReticle(marker: FocusMarker) {
     val color = when (marker.confirmed) {
         true -> Amber
         false -> Paper.copy(alpha = 0.58f)

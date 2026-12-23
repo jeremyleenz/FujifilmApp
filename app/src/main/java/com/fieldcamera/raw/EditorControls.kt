@@ -94,6 +94,19 @@ internal fun EditorLayout(
     }
 }
 
+@Composable
+internal fun LookOption(look: Look, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.heightIn(min = 48.dp)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 6.dp)
+            .background(if (selected) Amber.copy(alpha = 0.14f) else Color.Transparent, MaterialTheme.shapes.small),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(look.label, color = if (selected) Amber else Paper, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
 private enum class Tool(val label: String) {
     Strength("Strength"),
     ColourTone("Colour & tone"),
@@ -121,17 +134,8 @@ internal fun EditorControls(
         ) {
             Row(Modifier.weight(1.25f).selectableGroup()) {
                 Look.entries.forEach { look ->
-                    val selected = draft.look == look
-                    Box(
-                        Modifier.weight(1f).heightIn(min = 48.dp)
-                            .selectable(selected, enabled = editable, role = Role.RadioButton) {
-                                onEdit(draft.withStyle(look = look))
-                            }
-                            .padding(vertical = 6.dp)
-                            .background(if (selected) Amber.copy(alpha = 0.14f) else Color.Transparent, MaterialTheme.shapes.small),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(look.label, color = if (selected) Amber else Paper, style = MaterialTheme.typography.labelLarge)
+                    LookOption(look, draft.look == look, editable, Modifier.weight(1f)) {
+                        onEdit(draft.withStyle(look = look))
                     }
                 }
             }

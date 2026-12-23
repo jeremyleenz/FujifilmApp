@@ -19,15 +19,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.fieldcamera.app.CameraAccess
 import com.fieldcamera.app.JpegCameraScreen
@@ -165,7 +167,7 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
                     )
                 } else {
                     JpegCameraScreen(app.cameraAccess, captureEv, { captureEv = it }) { enabled ->
-                        JpegFallbackBar(
+                        JpegFallbackOptions(
                             enabled = enabled,
                             onGallery = { screen = "gallery" },
                             onRetryRaw = if (plan != null) ({ useJpegFallback = false }) else null,
@@ -187,13 +189,25 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
 }
 
 @Composable
-private fun JpegFallbackBar(enabled: Boolean, onGallery: () -> Unit, onRetryRaw: (() -> Unit)?) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Text("JPEG fallback", color = Amber, style = MaterialTheme.typography.labelLarge)
-        Text("Photos are saved as JPEGs. RAW editing is unavailable.", style = MaterialTheme.typography.bodySmall)
-        Row {
-            TextButton(onClick = onGallery, enabled = enabled) { Text("RAW gallery") }
-            onRetryRaw?.let { TextButton(onClick = it, enabled = enabled) { Text("Retry RAW") } }
-        }
+internal fun JpegFallbackOptions(enabled: Boolean, onGallery: () -> Unit, onRetryRaw: (() -> Unit)?) {
+    var open by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = true }, enabled = enabled, contentPadding = PaddingValues(2.dp)) {
+        Text("JPEG only", style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("JPEG fallback") },
+            text = { Text("JPEGs save directly to Photos. RAW editing is unavailable for these shots.") },
+            confirmButton = {
+                TextButton(onClick = { open = false }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(onClick = { open = false; onGallery() }) { Text("RAW gallery") }
+                if (onRetryRaw != null) {
+                    TextButton(onClick = { open = false; onRetryRaw() }) { Text("Retry RAW") }
+                }
+            },
+        )
     }
 }
