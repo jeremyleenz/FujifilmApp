@@ -1,6 +1,6 @@
 # RAW pipeline
 
-Field Camera stores originals and recipes on the device. **Export JPEG** saves a baked copy to `Pictures/Field Camera RAW`. **Export DNG** saves an exact copy to `Download/Field Camera RAW`. The gallery always reopens the editable photograph.
+Field Camera stores originals and recipes on the device. **Export → Save JPEG copy** saves a baked copy to `Pictures/Field Camera RAW`. **Export → Save original DNG** saves an exact copy to `Download/Field Camera RAW`. The gallery always reopens the editable photograph.
 
 The viewfinder applies a hardware colour transform to the camera preview as soon as you select a look. It approximates the look's colour, warmth, and contrast during composition. The editor develops its preview from the DNG after capture, including the full tone curve and detail treatment. The other two looks and device-specific tuning come after evaluating Natural on the Pixel.
 

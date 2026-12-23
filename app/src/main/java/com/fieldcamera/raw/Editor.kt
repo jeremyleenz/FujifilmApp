@@ -4,36 +4,32 @@ import android.graphics.BitmapFactory
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,35 +40,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.BackHandler
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -174,30 +156,56 @@ internal fun Gallery(app: RawApp, onBack: () -> Unit, onOpen: (Asset) -> Unit) {
     }
 }
 
+private val recipeSaver = listSaver<Recipe, Any>(
+    save = { listOf(it.look.name, it.lookVersion, it.colour, it.tone, it.strength, it.editingEv) },
+    restore = {
+        Recipe(Look.valueOf(it[0] as String), it[1] as Int, it[2] as Float, it[3] as Float, it[4] as Float, it[5] as Float)
+    },
+)
+
 @Composable
 internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: () -> Unit) {
     val original = remember(asset.id) { asset.captureRecipe }
     val capture = remember(asset.id) { asset.metadata }
-    var draft by remember(asset.id) { mutableStateOf(asset.recipe) }
-    var compare by remember { mutableStateOf(false) }
-    var compareBase by remember(asset.id) { mutableStateOf(false) }
+    var draft by rememberSaveable(asset.id, stateSaver = recipeSaver) { mutableStateOf(asset.recipe) }
+    var comparing by remember(asset.id) { mutableStateOf(false) }
     var operation by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
+    val messages = remember(asset.id) { SnackbarHostState() }
     var lastExport by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val locale = LocalLocale.current.platformLocale
-    val canCompareBase = !compare && operation == null && !confirmDelete
-    val rendering = when {
-        compare -> Recipe(editingEv = draft.editingEv)
-        canCompareBase && compareBase -> Recipe(strength = 0f, editingEv = draft.editingEv)
-        else -> draft
+    var showInfo by remember { mutableStateOf(false) }
+    val canCompare = operation == null && !confirmDelete && !showInfo
+    val rendering = if (canCompare && comparing) {
+        Recipe(strength = 0f, editingEv = draft.editingEv)
+    } else {
+        draft
     }
     val preview = editorPreview(app, asset, rendering)
 
-    LaunchedEffect(canCompareBase) {
-        if (!canCompareBase) compareBase = false
+    LaunchedEffect(canCompare) {
+        if (!canCompare) comparing = false
+    }
+
+    fun shareExport() {
+        val (uri, mime) = lastExport ?: return
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("Field Camera export", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(share, "Share export"))
+    }
+
+    fun notify(message: String, share: Boolean = false) {
+        messages.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = messages.showSnackbar(message, actionLabel = if (share) "Share" else null)
+            if (result == SnackbarResult.ActionPerformed) shareExport()
+        }
     }
 
     suspend fun persist(value: Recipe) {
@@ -213,7 +221,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                 onBack()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                status = error.message ?: "Could not save the recipe."
+                notify(error.message ?: "Could not save the recipe.")
             } finally {
                 operation = null
             }
@@ -226,7 +234,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
             persist(draft)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            status = error.message ?: "Could not save the recipe."
+            notify(error.message ?: "Could not save the recipe.")
         }
     }
     BackHandler { saveAndLeave() }
@@ -236,7 +244,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
         val recipe = draft
         scope.launch {
             operation = if (jpeg) "Developing full-resolution JPEG…" else "Copying original DNG…"
-            status = null
+            messages.currentSnackbarData?.dismiss()
             lastExport = null
             val temporary = File(app.cacheDir, "export-${UUID.randomUUID()}.jpg")
             try {
@@ -245,15 +253,15 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                     val rendered = app.renderer.fullSize(asset, recipe, temporary)
                     val uri = withContext(Dispatchers.IO) { app.exports.jpeg(asset, rendered.file) }
                     lastExport = uri to "image/jpeg"
-                    status = "Saved JPEG copy · ${rendered.width} × ${rendered.height} · ${formatTime(rendered.renderMs)} render"
+                    notify("JPEG saved · ${rendered.width} × ${rendered.height} · ${formatTime(rendered.renderMs, locale)}", share = true)
                 } else {
                     val uri = withContext(Dispatchers.IO) { app.exports.dng(asset) }
                     lastExport = uri to "image/x-adobe-dng"
-                    status = "Saved the original DNG in Download/Field Camera RAW."
+                    notify("DNG saved to Downloads", share = true)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                status = error.message ?: "Export failed."
+                notify(error.message ?: "Export failed.")
             } finally {
                 temporary.delete()
                 operation = null
@@ -278,7 +286,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                             onDeleted()
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
-                            status = error.message ?: "Could not delete the photograph."
+                            notify(error.message ?: "Could not delete the photograph.")
                         } finally { operation = null }
                     }
                 }) { Text("Delete") }
@@ -286,189 +294,133 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
         )
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        val previewHeight = minOf(maxHeight * 0.44f, 430.dp)
-        Column(
-            Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = ::saveAndLeave, enabled = operation == null) { Text("Back") }
-                TextButton(onClick = { confirmDelete = true }, enabled = operation == null) { Text("Delete") }
-            }
-            val image = preview.bitmap
-            Box(
-                Modifier.fillMaxWidth().height(previewHeight),
-                contentAlignment = Alignment.Center,
-            ) {
+    if (showInfo) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            title = { Text("Photo details") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("DNG · ${capture.width} × ${capture.height}")
+                    Text("Captured with ${original.look.label}")
+                    Text("Capture EV  ${String.format(locale, "%+.2f", capture.exposureIndex * capture.exposureStep)}")
+                    Text("Saved in ${formatTime(capture.captureMs, locale)}")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showInfo = false }) { Text("Close") } },
+        )
+    }
+
+    val enabled = operation == null && !comparing
+    EditorLayout(
+        toolbar = {
+            EditorToolbar(
+                enabled = enabled,
+                canRender = preview.error == null,
+                onDone = ::saveAndLeave,
+                onExport = ::export,
+                onShare = if (lastExport != null) ::shareExport else null,
+                onInfo = { showInfo = true },
+                onDelete = { confirmDelete = true },
+                onRestore = if (draft != original) ({ draft = original }) else null,
+                onResetLook = if (draft.look != original.look && draft != Recipe(draft.look)) {
+                    { draft = Recipe(draft.look) }
+                } else null,
+            )
+        },
+        photo = {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val image = preview.bitmap
                 when {
                     image != null -> Image(image, "Developed RAW preview", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     preview.error != null -> Text(preview.error, color = Paper, textAlign = TextAlign.Center)
                     else -> CircularProgressIndicator(Modifier.size(30.dp))
                 }
-            }
-            Text(
-                "DNG · ${capture.width} × ${capture.height} · ${formatTime(capture.captureMs)} to save",
-                color = Paper.copy(alpha = 0.68f), style = MaterialTheme.typography.labelMedium,
-            )
-            Column(
-                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LookPicker(draft.look, { draft = draft.withStyle(look = it); compare = false }, enabled = operation == null)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { compare = !compare }, enabled = operation == null) {
-                        Text(if (compare) "Back to edit" else "Compare Natural")
-                    }
-                    TextButton(onClick = { draft = original; compare = false }, enabled = operation == null) { Text("Restore capture") }
-                }
-                if (!compare) {
-                    StylePad(draft, enabled = operation == null) { colour, tone ->
-                        draft = draft.withStyle(colour = colour, tone = tone)
-                    }
-                    Column(Modifier.widthIn(max = 350.dp).fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "${draft.look.label} strength ${(draft.strength * 100).toInt()}%",
-                                color = Paper,
-                                modifier = Modifier.weight(1f),
-                            )
-                            HoldToCompareButton(canCompareBase, compareBase) { compareBase = it }
-                        }
-                        Slider(draft.strength, { draft = draft.withStyle(strength = it) }, enabled = operation == null)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            val baseLabel = if (draft.lookVersion == Recipe.CURRENT_LOOK_VERSION) "Base · exposure only" else "Base"
-                            Text(baseLabel, style = MaterialTheme.typography.labelSmall, color = Paper)
-                            Text("${draft.look.label} + Colour/Tone", style = MaterialTheme.typography.labelSmall, color = Paper)
-                        }
-                        Text("Editing exposure ${String.format(locale, "%+.1f EV", draft.editingEv)}", color = Paper)
-                        Slider(draft.editingEv, { draft = draft.copy(editingEv = it) }, enabled = operation == null, valueRange = -2f..2f)
-                    }
-                    TextButton(onClick = { draft = Recipe(draft.look) }, enabled = operation == null) { Text("Reset adjustments") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { export(true) }, enabled = operation == null && preview.error == null) { Text("Export JPEG") }
-                    TextButton(onClick = { export(false) }, enabled = operation == null) { Text("Export DNG") }
-                }
-                (operation ?: status)?.let { Text(it, color = Amber, textAlign = TextAlign.Center) }
-                lastExport?.let { (uri, mime) ->
-                    TextButton(onClick = {
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = mime
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            clipData = ClipData.newRawUri("Field Camera export", uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(share, "Share export"))
-                    }) { Text("Share export") }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HoldToCompareButton(enabled: Boolean, active: Boolean, onActiveChange: (Boolean) -> Unit) {
-    val change by rememberUpdatedState(onActiveChange)
-    var keyboardHeld by remember { mutableStateOf(false) }
-    val tint = if (enabled) Amber else Paper.copy(alpha = 0.38f)
-    val shape = MaterialTheme.shapes.extraLarge
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .semantics(mergeDescendants = true) {
-                role = Role.Button
-                stateDescription = if (active) "Showing base" else "Showing edit"
-                if (enabled) {
-                    onClick(label = if (active) "Show edit" else "Show base") {
-                        change(!active)
-                        true
-                    }
-                } else {
-                    disabled()
-                }
-            }
-            .onFocusChanged {
-                if (!it.isFocused && keyboardHeld) {
-                    keyboardHeld = false
-                    change(false)
-                }
-            }
-            .onKeyEvent { event ->
-                if (!enabled || (event.key != Key.Enter && event.key != Key.Spacebar)) {
-                    false
-                } else {
-                    keyboardHeld = event.type == KeyEventType.KeyDown
-                    change(keyboardHeld)
-                    true
-                }
-            }
-            .focusable(enabled)
-            .pointerInput(enabled) {
-                if (enabled) detectTapGestures(onPress = {
-                    change(true)
-                    try {
-                        tryAwaitRelease()
-                    } finally {
-                        change(false)
-                    }
-                })
-            }
-            .padding(horizontal = 4.dp, vertical = 4.dp)
-            .background(if (active) Amber.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface, shape)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("Hold to compare", color = tint, style = MaterialTheme.typography.labelLarge)
-    }
-}
-
-@Composable
-private fun StylePad(recipe: Recipe, enabled: Boolean, onAdjust: (Float, Float) -> Unit) {
-    val adjust by rememberUpdatedState(onAdjust)
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Tone", color = Paper, style = MaterialTheme.typography.labelMedium)
-        Canvas(
-            Modifier.size(width = 192.dp, height = 104.dp)
-                .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, Paper.copy(alpha = 0.24f))
-                .semantics {
-                    contentDescription = "Colour and tone"
-                    stateDescription = String.format(Locale.getDefault(), "Colour %.1f, tone %.1f", recipe.colour, recipe.tone)
-                    if (enabled) customActions = listOf(
-                        CustomAccessibilityAction("Warmer") { adjust((recipe.colour + 0.1f).coerceAtMost(1f), recipe.tone); true },
-                        CustomAccessibilityAction("Cooler") { adjust((recipe.colour - 0.1f).coerceAtLeast(-1f), recipe.tone); true },
-                        CustomAccessibilityAction("More contrast") { adjust(recipe.colour, (recipe.tone + 0.1f).coerceAtMost(1f)); true },
-                        CustomAccessibilityAction("Less contrast") { adjust(recipe.colour, (recipe.tone - 0.1f).coerceAtLeast(-1f)); true },
+                val label = if (canCompare && comparing) "Base" else operation
+                if (label != null) {
+                    Text(
+                        label, color = Paper, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
+                            .background(Ink.copy(alpha = 0.88f), MaterialTheme.shapes.large)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                     )
                 }
-                .pointerInput(enabled) {
-                    if (enabled) detectTapGestures { point ->
-                        adjust((2f * point.x / size.width - 1f).coerceIn(-1f, 1f),
-                            (1f - 2f * point.y / size.height).coerceIn(-1f, 1f))
+                SnackbarHost(messages, Modifier.align(Alignment.BottomCenter))
+            }
+        },
+        controls = {
+            EditorControls(
+                draft = draft,
+                enabled = canCompare,
+                comparing = comparing,
+                onCompare = { comparing = it },
+                onEdit = { draft = it },
+            )
+        },
+    )
+}
+
+@Composable
+internal fun EditorToolbar(
+    enabled: Boolean,
+    canRender: Boolean,
+    onDone: () -> Unit,
+    onExport: (Boolean) -> Unit,
+    onShare: (() -> Unit)?,
+    onInfo: () -> Unit,
+    onDelete: () -> Unit,
+    onRestore: (() -> Unit)?,
+    onResetLook: (() -> Unit)?,
+) {
+    var exporting by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onDone, enabled = enabled) { Text("Done") }
+        Spacer(Modifier.weight(1f))
+        Box {
+            Button(onClick = { exporting = true }, enabled = enabled) { Text("Export") }
+            DropdownMenu(expanded = exporting, onDismissRequest = { exporting = false }) {
+                DropdownMenuItem(
+                    text = { Text("Save JPEG copy") },
+                    enabled = canRender,
+                    onClick = { exporting = false; onExport(true) },
+                )
+                DropdownMenuItem(
+                    text = { Text("Save original DNG") },
+                    onClick = { exporting = false; onExport(false) },
+                )
+                if (onShare != null) {
+                    DropdownMenuItem(text = { Text("Share last export") }, onClick = { exporting = false; onShare() })
+                }
+            }
+        }
+        Box {
+            IconButton(onClick = { more = true }, enabled = enabled) {
+                Canvas(Modifier.size(24.dp).semantics { contentDescription = "More options" }) {
+                    for (index in -1..1) {
+                        drawCircle(Paper, 2.dp.toPx(), center + Offset(0f, index * 7.dp.toPx()))
                     }
                 }
-                .pointerInput(enabled) {
-                    if (enabled) detectDragGestures { change, _ ->
-                        adjust((2f * change.position.x / size.width - 1f).coerceIn(-1f, 1f),
-                            (1f - 2f * change.position.y / size.height).coerceIn(-1f, 1f))
-                    }
-                },
-        ) {
-            val lines = Paper.copy(alpha = 0.27f)
-            drawLine(lines, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height))
-            drawLine(lines, Offset(0f, size.height / 2), Offset(size.width, size.height / 2))
-            val inset = 4.dp.toPx()
-            val center = Offset(
-                inset + (size.width - 2 * inset) * (recipe.colour + 1f) / 2f,
-                inset + (size.height - 2 * inset) * (1f - recipe.tone) / 2f,
-            )
-            drawCircle(Amber, radius = inset, center = center)
+            }
+            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                DropdownMenuItem(text = { Text("Photo details") }, onClick = { more = false; onInfo() })
+                if (onResetLook != null) {
+                    DropdownMenuItem(text = { Text("Reset current look") }, onClick = { more = false; onResetLook() })
+                }
+                DropdownMenuItem(
+                    text = { Text("Restore capture") },
+                    enabled = onRestore != null,
+                    onClick = { more = false; onRestore?.invoke() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete photo", color = MaterialTheme.colorScheme.error) },
+                    onClick = { more = false; onDelete() },
+                )
+            }
         }
-        Text("Colour", color = Paper, style = MaterialTheme.typography.labelMedium)
     }
 }
 
-private fun formatTime(ms: Long) = String.format(Locale.getDefault(), "%.2fs", ms / 1000.0)
+private fun formatTime(ms: Long, locale: Locale) = String.format(locale, "%.2fs", ms / 1000.0)
