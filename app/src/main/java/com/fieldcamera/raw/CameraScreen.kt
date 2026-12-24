@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +73,8 @@ internal fun RawCameraScreen(
     initialEv: Double,
     onExposureChanged: (Double) -> Unit,
     onLook: (Look) -> Unit,
+    settings: CaptureSettings,
+    onSettings: (CaptureSettings) -> Unit,
     latest: Asset?,
     onGallery: () -> Unit,
     onPicture: (Asset) -> Unit,
@@ -80,11 +83,17 @@ internal fun RawCameraScreen(
     val callback by rememberUpdatedState(onPicture)
     val exposureChanged by rememberUpdatedState(onExposureChanged)
     val scope = rememberCoroutineScope()
-    val camera = remember(plan) { RawCamera(app, manager, plan, app.assets, initialEv) { callback(it) } }
+    val camera = remember(plan) {
+        RawCamera(app, manager, plan, app.assets, initialEv) {
+            app.queueCameraRollJpeg(it)
+            callback(it)
+        }
+    }
     DisposableEffect(camera) { onDispose { camera.dispose() } }
     val state by camera.state.collectAsState()
     var surface by remember { mutableStateOf<Surface?>(null) }
     var retry by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
     val rotation = LocalView.current.display?.rotation ?: Surface.ROTATION_0
     LifecycleResumeEffect(camera, surface, retry) {
         val binding = surface?.let { currentSurface ->
@@ -132,7 +141,7 @@ internal fun RawCameraScreen(
         onCapture = {
             surface?.let { target ->
                 haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                camera.capture(Recipe(look), plan.rotation(rotation), meter.shutter(target))
+                camera.capture(Recipe(look), plan.rotation(rotation), meter.shutter(target), settings.saveJpeg)
             }
         },
         gallery = {
@@ -150,12 +159,15 @@ internal fun RawCameraScreen(
                 }
             }
         },
-        options = { CaptureLooks(look, !state.busy, onLook) },
+        options = { CaptureLooks(look, !state.busy, onLook, onSettings = { showSettings = true }) },
     )
+    if (showSettings) {
+        CaptureSettingsDialog(settings, onSettings, onClose = { showSettings = false })
+    }
 }
 
 @Composable
-internal fun CaptureLooks(look: Look, enabled: Boolean, onLook: (Look) -> Unit) {
+internal fun CaptureLooks(look: Look, enabled: Boolean, onLook: (Look) -> Unit, onSettings: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Column(
@@ -180,6 +192,14 @@ internal fun CaptureLooks(look: Look, enabled: Boolean, onLook: (Look) -> Unit) 
                     },
                 )
             }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Capture settings") },
+                onClick = {
+                    open = false
+                    onSettings()
+                },
+            )
         }
     }
 }

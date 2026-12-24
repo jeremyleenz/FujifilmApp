@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Field Camera</string>
+    <string name="app_name">Velveta</string>
+    <string name="export_clip_label">%1$s export</string>
     <string name="permission_title">Camera access</string>
     <string name="permission_description">Allow access to the rear camera to take photos.</string>
     <string name="permission_allow">Allow camera</string>

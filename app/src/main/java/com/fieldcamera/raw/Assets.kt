@@ -142,6 +142,7 @@ internal data class CaptureMetadata(
 internal class Asset(val directory: File) {
     val id: String get() = directory.name
     val master: File get() = File(directory, "original.dng")
+    val cameraRollPending: File get() = File(directory, "camera-roll.pending")
     val captureRecipe: Recipe get() = Recipe.read(File(directory, "capture.recipe"))
     val recipe: Recipe get() = Recipe.read(File(directory, "edit.recipe"))
     val metadata: CaptureMetadata get() = CaptureMetadata.read(File(directory, "capture.properties"))
@@ -161,12 +162,13 @@ internal class AssetStore(private val directory: File) {
         return Asset(pending)
     }
 
-    fun commit(pending: Asset, recipe: Recipe, metadata: CaptureMetadata): Asset {
+    fun commit(pending: Asset, recipe: Recipe, metadata: CaptureMetadata, saveJpeg: Boolean = false): Asset {
         check(pending.directory.parentFile == directory && pending.id.startsWith(".pending-"))
         check(pending.master.isFile && pending.master.length() > 0) { "DNG is missing" }
         writeAtomic(File(pending.directory, "capture.recipe"), recipe.encode())
         writeAtomic(File(pending.directory, "edit.recipe"), recipe.encode())
         writeAtomic(File(pending.directory, "capture.properties"), metadata.encode())
+        if (saveJpeg) writeAtomic(pending.cameraRollPending, "")
         check(pending.master.setReadOnly()) { "Could not protect the original DNG" }
         val asset = Asset(File(directory, pending.id.removePrefix(".pending-")))
         Files.move(pending.directory.toPath(), asset.directory.toPath(), ATOMIC_MOVE)

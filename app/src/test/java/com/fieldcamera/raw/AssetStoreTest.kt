@@ -14,6 +14,29 @@ class AssetStoreTest {
     private val metadata = CaptureMetadata(123456, 240, "test-sensor", 4000, 3000, -2, 1.0 / 3.0)
 
     @Test
+    fun pendingCameraRollJpegSurvivesReopenAndUsesTheCaptureRecipe() {
+        val folder = temporary.newFolder()
+        val store = AssetStore(folder)
+        val original = byteArrayOf(73, 73, 42, 0)
+        val warmCapture = Recipe(Look.Warm)
+        val pending = store.begin().also { it.master.writeBytes(original) }
+        val photo = store.commit(pending, warmCapture, metadata, saveJpeg = true)
+        store.saveRecipe(photo, Recipe(Look.Muted, editingEv = 2f))
+
+        val reopened = AssetStore(folder).list().single()
+        assertTrue(reopened.cameraRollPending.isFile)
+        assertEquals("", reopened.cameraRollPending.readText())
+        assertEquals(warmCapture, reopened.captureRecipe)
+        assertEquals(0f, reopened.captureRecipe.editingEv)
+        assertEquals(metadata.captureEv, reopened.metadata.captureEv, 0.0)
+        assertArrayEquals(original, reopened.master.readBytes())
+
+        val rawOnly = store.begin().also { it.master.writeBytes(original) }
+        val uncopied = store.commit(rawOnly, warmCapture, metadata, saveJpeg = false)
+        assertFalse(uncopied.cameraRollPending.exists())
+    }
+
+    @Test
     fun repeatedEditsSurviveReopenWithoutChangingTheOriginalOrCaptureRecipe() {
         val folder = temporary.newFolder()
         val store = AssetStore(folder)

@@ -505,7 +505,7 @@ internal class RawCamera(
         ), MeteringRectangle.METERING_WEIGHT_MAX)
     }
 
-    fun capture(recipe: Recipe, rotation: Int, meter: ViewfinderMeter.Shot) {
+    fun capture(recipe: Recipe, rotation: Int, meter: ViewfinderMeter.Shot, saveJpeg: Boolean) {
         val started = SystemClock.elapsedRealtime()
         cameraThread.post {
             val camera = device
@@ -516,7 +516,7 @@ internal class RawCamera(
                 return@post
             }
             val shot = Pending(recipe, rotation, started, System.currentTimeMillis(), current.exposureIndex,
-                meter, started - lastExposureChange >= 200L)
+                meter, started - lastExposureChange >= 200L, saveJpeg)
             pending = shot
             mutableState.value = current.copy(busy = true, error = null)
             try {
@@ -703,7 +703,7 @@ internal class RawCamera(
                 channelLevels = reading?.channelLevels.orEmpty(),
                 regions = reading?.regions.orEmpty(),
             )
-            val asset = store.commit(directory, shot.recipe, capture)
+            val asset = store.commit(directory, shot.recipe, capture, saveJpeg = shot.saveJpeg)
             main.execute { onPicture(asset) }
         } catch (error: Exception) {
             staging?.let(store::discard)
@@ -774,6 +774,7 @@ internal class RawCamera(
         val recipe: Recipe, val rotation: Int, val start: Long, val time: Long, val exposureIndex: Int,
         val meter: ViewfinderMeter.Shot,
         val exposureSettled: Boolean,
+        val saveJpeg: Boolean,
     ) {
         var result: CaptureResult? = null
         var image: Image? = null

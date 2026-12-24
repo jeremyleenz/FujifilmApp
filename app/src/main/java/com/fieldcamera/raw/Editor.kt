@@ -53,16 +53,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import java.io.File
+import com.fieldcamera.app.R
+import com.fieldcamera.app.formatExposure
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -177,6 +178,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
     var confirmDelete by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val exportClipLabel = stringResource(R.string.export_clip_label, stringResource(R.string.app_name))
     val locale = LocalLocale.current.platformLocale
     var showInfo by remember { mutableStateOf(false) }
     val canCompare = operation == null && !confirmDelete && !showInfo
@@ -197,7 +199,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
         val share = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri("Field Camera export", uri)
+            clipData = ClipData.newRawUri(exportClipLabel, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(share, "Share export"))
@@ -249,12 +251,10 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
             operation = if (jpeg) "Developing full-resolution JPEG…" else "Copying original DNG…"
             messages.currentSnackbarData?.dismiss()
             lastExport = null
-            val temporary = File(app.cacheDir, "export-${UUID.randomUUID()}.jpg")
             try {
                 if (jpeg) {
                     persist(recipe)
-                    val rendered = app.renderer.fullSize(asset, recipe, temporary)
-                    val uri = withContext(Dispatchers.IO) { app.exports.jpeg(asset, rendered.file) }
+                    val (uri, rendered) = app.saveJpeg(asset, recipe)
                     lastExport = uri to "image/jpeg"
                     notify("JPEG saved · ${rendered.width} × ${rendered.height} · ${formatTime(rendered.renderMs, locale)}", share = true)
                 } else {
@@ -266,7 +266,6 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                 if (error is CancellationException) throw error
                 notify(error.message ?: "Export failed.")
             } finally {
-                temporary.delete()
                 operation = null
             }
         }
@@ -276,7 +275,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete the original?") },
-            text = { Text("This removes the source DNG and its recipes from Field Camera. Exported copies remain available.") },
+            text = { Text("This removes the source DNG and its recipes from your gallery. Exported copies remain available.") },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
             confirmButton = {
                 Button(onClick = {
@@ -284,8 +283,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                     operation = "Deleting…"
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { app.assets.delete(asset) }
-                            app.renderer.deleteCache(asset)
+                            app.deletePhoto(asset)
                             onDeleted()
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
@@ -305,8 +303,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("DNG · ${capture.width} × ${capture.height}")
                     Text("Captured with ${original.look.label}")
-                    Text("Capture EV  ${String.format(locale, "%+.2f", capture.captureEv)}")
-                    Text("Edit EV  ${String.format(locale, "%+.1f", draft.editingEv)}")
+                    Text("${stringResource(R.string.exposure_label)} ${formatExposure(capture.captureEv, locale)} EV")
                     Text(when {
                         capture.channelLevels.isNotEmpty() && capture.pairedReference -> "Colour and tone from still frame"
                         capture.channelLevels.isNotEmpty() -> "Colour and tone from viewfinder"
@@ -381,7 +378,6 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                 comparing = comparing,
                 onCompare = { comparing = it },
                 onEdit = { draft = it },
-                captureEv = capture.captureEv,
             )
         },
     )

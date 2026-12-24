@@ -1,6 +1,8 @@
 # RAW pipeline
 
-Field Camera stores originals and recipes on the device. **Export → Save JPEG copy** saves a baked copy to `Pictures/Field Camera RAW`. **Export → Save original DNG** saves an exact copy to `Download/Field Camera RAW`. The gallery always reopens the editable photograph.
+Velveta stores originals and recipes on the device. **Export → Save JPEG copy** saves a baked copy to `Pictures/Field Camera RAW`. **Export → Save original DNG** saves an exact copy to `Download/Field Camera RAW`. The gallery always reopens the editable photograph.
+
+With **Save JPEG to Photos** enabled, the capture commits a pending JPEG record alongside the new DNG. A background worker develops the immutable capture recipe and publishes the JPEG in `Pictures/Field Camera RAW`. Capture compensation is already represented in the DNG exposure. If the app process stops, pending jobs resume at launch. The worker checks the recorded MediaStore URI before restarting an interrupted save.
 
 The viewfinder applies a hardware colour transform to the camera preview as soon as you select a look. It approximates the look's colour, warmth, and contrast during composition. The editor develops its preview from the DNG after capture, including the full tone curve and detail treatment.
 
@@ -69,7 +71,7 @@ The Linux x86-64 host developed one generated 4000 × 3000 DNG into a full-size 
 
 On the Pixel 9 Pro, capture and export one DNG before starting the quality comparison. With a colourful subject in the live viewfinder, switch between all four looks in both orientations. Check that the colours change without losing the preview or shifting the frame, and that the selected look opens in the editor. In the editor, drag colour, tone, and strength slowly in both directions and check that the image follows without waiting for your finger to lift. Confirm the selected sensor ID, DNG dimensions, orientation, and capture metadata in an external editor. Reopen a photo after relaunch and compare the DNG before and after editing by checksum. Verify that JPEG and DNG exports open outside the app.
 
-Walk the same scenes with the Pixel camera app and Field Camera. Use the same main-camera framing, comparable metering points, and the same viewing brightness.
+Walk the same scenes with the Pixel camera app and Velveta. Use the same main-camera framing, comparable metering points, and the same viewing brightness.
 
 | Scene | Compare at normal viewing size and 100% |
 | --- | --- |

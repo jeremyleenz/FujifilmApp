@@ -121,7 +121,6 @@ internal fun EditorControls(
     comparing: Boolean,
     onCompare: (Boolean) -> Unit,
     onEdit: (Recipe) -> Unit,
-    captureEv: Double = 0.0,
 ) {
     var tool by rememberSaveable { mutableStateOf(Tool.Strength) }
     val editable = enabled && !comparing
@@ -166,16 +165,11 @@ internal fun EditorControls(
                 }
                 Tool.Exposure -> {
                     val locale = LocalLocale.current.platformLocale
-                    val captured = formatExposure(captureEv, locale)
                     val adjustment = formatExposure(draft.editingEv.toDouble(), locale)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Captured at $captured EV", color = Paper.copy(alpha = 0.74f),
-                            style = MaterialTheme.typography.labelMedium)
-                        AdjustmentSlider(
-                            label = "Edit exposure adjustment", value = draft.editingEv, range = -4f..4f,
-                            reading = "Edit $adjustment EV", start = "−4", end = "+4", enabled = editable,
-                        ) { onEdit(draft.copy(editingEv = it)) }
-                    }
+                    AdjustmentSlider(
+                        label = Tool.Exposure.label, value = draft.editingEv, range = -4f..4f,
+                        reading = "$adjustment EV", start = "−4", end = "+4", enabled = editable,
+                    ) { onEdit(draft.copy(editingEv = it)) }
                 }
             }
         }

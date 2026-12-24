@@ -1,17 +1,19 @@
-# Field Camera
+# Velveta Camera
 
-Field Camera is a rear-camera Android app built with Kotlin, Compose, and Material 3. It uses Camera2 to capture editable DNGs on compatible cameras. When RAW capture is unavailable, a labelled CameraX fallback saves camera JPEGs to Photos.
+Velveta is a rear-camera Android app built with Kotlin, Compose, and Material 3. It uses Camera2 to capture editable DNGs on compatible cameras. When RAW capture is unavailable, a labelled CameraX fallback saves camera JPEGs to Photos.
 
 ## Shoot and edit
 
 1. Tap **Look** beside the shutter and choose **Natural**, **Muted**, **Warm**, or **Monochrome**. The viewfinder previews the selected look. Swipe the EV dial above the shutter to adjust capture exposure, or tap it to reset.
 2. Tap the viewfinder to focus and meter. Brief brackets mark your tap. On supported cameras, hold until **AE/AF lock** appears and recompose. Tap again to release the lock and meter at the new point.
-3. Press the shutter. With RAW available, Field Camera saves one editable photograph and opens it in the editor. Pick a look and tap **Strength**, **Colour & tone**, or **Exposure** to adjust it. Use **Hold to compare** to see Base at 0% style strength and the same editing exposure. Release to return to your edit. Use **More** to restore the capture, view details, or delete the photo.
+3. Press the shutter. With RAW available, Velveta stays in the viewfinder and saves an editable DNG plus a full-resolution JPEG to Photos. The JPEG develops in the background using the look selected at capture. Tap the thumbnail and select a photograph to edit it. Pick a look and tap **Strength**, **Colour & tone**, or **Exposure** to adjust it. Use **Hold to compare** to see Base at 0% style strength and the same editing exposure. Release to return to your edit. Use **More** to restore the capture, view details, or delete the photo.
 4. Tap **Done** to save your edits and return. To make a separate file, choose **Export → Save JPEG copy** or **Export → Save original DNG**. Tap **Share** in the confirmation or **Share last export** in the Export menu. Reopen the photo from the gallery to continue editing.
+
+Open **Look → Capture settings** to turn off **Save JPEG to Photos** or turn on **Open editor after capture**. Capture JPEGs are independent copies. Use **Export → Save JPEG copy** to save a later edit.
 
 The viewfinder runs the same look parameters as the RAW editor on Android 13 and later. New RAW captures measure colour and tone from the ungraded viewfinder at the shutter. **More → Photo details** shows **Colour and tone from viewfinder** when that reading is used. **Colour and tone from still frame** means the camera provided a processed reference with the same timestamp as the RAW. The app keeps a small grid of average colours in private capture metadata. **Regional correction applied** means the editor aligned those readings with the DNG and found that the adjustment improved its check on separate regions. **Global correction only** means the regional check did not pass. Both paths use the DNG for detail. Motion, local tone mapping and sensor noise can still make the two views differ.
 
-**Exposure** in the editor adjusts the developed photo by up to ±4 EV. The **Captured at** readout shows the exposure compensation from the camera dial. An edit adjustment of +0.0 EV uses that capture as the starting point. The RAW renderer also uses compatible DNG lens shading maps when reopening photos.
+**Exposure** in the editor adjusts the developed photo by up to ±4 EV, starting at +0.0 EV for a new capture. **Photo details** records the exposure compensation used at capture. The RAW renderer also uses compatible DNG lens shading maps when reopening photos.
 
 In the editor, **Mono** is short for Monochrome. Its **Colour & tone** pad acts like a colour filter on black-and-white film. Drag towards **Red** to lighten reds relative to blues, or towards **Blue** for the reverse. At full strength the output stays greyscale. Lower strengths blend colour back in.
 
@@ -19,7 +21,7 @@ Existing photos reopen with their saved rendering. The new colour calibration re
 
 JPEG fallback saves a JPEG immediately to `Pictures/Field Camera` through MediaStore. Its thumbnail opens the JPEG in a photo viewer. Tap **JPEG only** for details, access to your RAW gallery, or **Retry RAW** after a session failure.
 
-The app updates the earlier Field Camera RAW package (`com.fieldcamera.raw`) and reuses its private originals and recipes. Photos previously saved by the original JPEG app are still available in Photos. [RAW pipeline](RAW_PIPELINE.md) · [Roadmap](ROADMAP.md)
+Velveta updates the existing Field Camera package (`com.fieldcamera.raw`) and keeps its gallery and recipes. Photos saved by the original JPEG app are available in Photos. [RAW pipeline](RAW_PIPELINE.md) · [Roadmap](ROADMAP.md)
 
 ## Build and install
 
@@ -34,7 +36,7 @@ The app supports Android 10 (API 29) and later on arm64 devices.
 
 ## Pixel 9 Pro checklist
 
-- Install over Field Camera RAW and reopen an existing DNG and recipe. Capture a new DNG, return to the camera, background the app, and reopen it.
+- Install over Field Camera and reopen an existing DNG and recipe. Capture a new DNG, return to the camera, background the app, and reopen it.
 - Swipe to both EV limits and check the signed steps, haptics, and brightness change. Tap to reset. Shoot immediately after changing EV and compare the exported JPEGs.
 - Hold on a near subject until **AE/AF lock** appears, recompose, and shoot. Confirm exposure and focus hold. Tap the distant subject to unlock and meter again.
 - Compare the frame edges and orientation in portrait and landscape. Switch between all three tools and check the photo stays still. Drag **Strength** and the **Colour & tone** pad, then press and release **Hold to compare**. Change **Exposure** and confirm it stays the same during comparison. Export a JPEG and reopen the DNG to keep editing.

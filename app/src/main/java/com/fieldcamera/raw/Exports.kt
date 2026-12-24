@@ -14,13 +14,14 @@ import java.util.Locale
 import java.util.UUID
 
 internal class Exports(private val resolver: ContentResolver, private val journal: File) {
-    fun jpeg(asset: Asset, rendered: File): Uri = save(
+    fun jpeg(asset: Asset, rendered: File, automatic: Boolean = false): Uri = save(
         MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
         "${Environment.DIRECTORY_PICTURES}/Field Camera RAW",
         "image/jpeg",
         "jpg",
         asset,
         rendered,
+        if (automatic) asset.cameraRollPending else null,
     )
 
     fun dng(asset: Asset): Uri = save(
@@ -32,20 +33,48 @@ internal class Exports(private val resolver: ContentResolver, private val journa
         asset.master,
     )
 
+    // The URI is recorded before writing. If we stopped after publishing,
+    // acknowledge the existing JPEG. If we stopped while writing, start afresh.
+    fun cameraRollAlreadySaved(asset: Asset): Boolean {
+        val record = asset.cameraRollPending
+        val url = record.readText()
+        if (url.isBlank()) return false
+        val uri = url.toUri()
+        val state = checkNotNull(resolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null))
+            .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+        if (state == 0) {
+            record.delete()
+            return true
+        }
+        if (state == 1) check(resolver.delete(uri, null, null) == 1) { "Could not clear the incomplete JPEG" }
+        writeAtomic(record, "")
+        return false
+    }
+
     @Synchronized
-    private fun save(collection: Uri, path: String, mime: String, extension: String, asset: Asset, source: File): Uri {
+    private fun save(
+        collection: Uri,
+        path: String,
+        mime: String,
+        extension: String,
+        asset: Asset,
+        source: File,
+        automaticRecord: File? = null,
+    ): Uri {
         check(journal.isDirectory || journal.mkdirs())
         recoverInterruptedExports()
         val capture = asset.metadata
         val time = TIMESTAMP.format(Instant.ofEpochMilli(capture.timeMs))
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "FIELD_${time}_${asset.id.take(6)}.$extension")
+            val suffix = if (automaticRecord != null) "_capture" else ""
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "FIELD_${time}_${asset.id.take(6)}$suffix.$extension")
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, path)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (mime == "image/jpeg") put(MediaStore.Images.Media.DATE_TAKEN, capture.timeMs)
         }
         val uri = checkNotNull(resolver.insert(collection, values)) { "Could not create the export" }
-        val record = File(journal, "${UUID.randomUUID()}.pending")
+        val record = automaticRecord ?: File(journal, "${UUID.randomUUID()}.pending")
         try {
             writeAtomic(record, uri.toString())
             checkNotNull(resolver.openOutputStream(uri)).use { output ->
@@ -56,9 +85,10 @@ internal class Exports(private val resolver: ContentResolver, private val journa
             record.delete()
             return uri
         } catch (error: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-                .onSuccess { record.delete() }
-                .onFailure(error::addSuppressed)
+            runCatching {
+                resolver.delete(uri, null, null)
+                if (automaticRecord == null) record.delete() else writeAtomic(record, "")
+            }.onFailure(error::addSuppressed)
             throw error
         }
     }

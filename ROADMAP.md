@@ -1,4 +1,4 @@
-# Field Camera roadmap
+# Velveta Camera roadmap
 
 ## Next milestone
 

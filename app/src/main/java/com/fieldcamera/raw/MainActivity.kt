@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -50,6 +51,16 @@ import com.fieldcamera.app.CameraAccess
 import com.fieldcamera.app.JpegCameraScreen
 import com.fieldcamera.app.R
 import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal val Ink = Color(0xff101211)
 internal val Paper = Color(0xfff7efdf)
@@ -60,11 +71,55 @@ class RawApp : Application() {
     internal val assets by lazy { AssetStore(File(filesDir, "originals")) }
     internal val renderer by lazy { RawRenderer(File(cacheDir, "renders")) }
     internal val exports by lazy { Exports(contentResolver, File(filesDir, "pending-exports")) }
+    internal val capturePreferences by lazy { getSharedPreferences("capture_settings", MODE_PRIVATE) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cameraRollQueue = Channel<Asset>(Channel.UNLIMITED)
+    private val automaticExport = Mutex()
 
     override fun onCreate() {
         super.onCreate()
         cacheDir.listFiles().orEmpty().filter { it.name.startsWith("export-") && it.name.endsWith(".jpg") }
             .forEach { it.delete() }
+        scope.launch {
+            assets.list().asReversed().filter { it.cameraRollPending.isFile }.forEach(::queueCameraRollJpeg)
+            for (asset in cameraRollQueue) {
+                try {
+                    automaticExport.withLock {
+                        if (asset.cameraRollPending.isFile && !exports.cameraRollAlreadySaved(asset)) {
+                            saveJpeg(asset, asset.captureRecipe, automatic = true)
+                        }
+                    }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    android.util.Log.w("Velveta", "Camera roll export failed", error)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@RawApp, "RAW saved. Couldn’t save the JPEG to Photos.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun queueCameraRollJpeg(asset: Asset) {
+        cameraRollQueue.trySend(asset)
+    }
+
+    internal suspend fun saveJpeg(asset: Asset, recipe: Recipe, automatic: Boolean = false): Pair<Uri, RenderedImage> {
+        val temporary = File(cacheDir, "export-${UUID.randomUUID()}.jpg")
+        try {
+            val rendered = renderer.fullSize(asset, recipe, temporary)
+            val uri = withContext(Dispatchers.IO) { exports.jpeg(asset, rendered.file, automatic) }
+            return uri to rendered
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    internal suspend fun deletePhoto(asset: Asset) {
+        automaticExport.withLock {
+            withContext(Dispatchers.IO) { assets.delete(asset) }
+            renderer.deleteCache(asset)
+        }
     }
 }
 
@@ -122,6 +177,7 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
     var captureLook by rememberSaveable { mutableStateOf(Look.Natural.name) }
     var captureEv by rememberSaveable { mutableDoubleStateOf(0.0) }
     var useJpegFallback by rememberSaveable { mutableStateOf(false) }
+    var captureSettings by remember { mutableStateOf(CaptureSettings.read(app.capturePreferences)) }
 
     fun openEditor(asset: Asset) {
         returnTo = screen
@@ -151,7 +207,7 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
                 val manager = remember(context) { context.getSystemService(CameraManager::class.java) }
                 val plan = remember(manager) { runCatching { rearRawCamera(manager) }.getOrNull() }
                 if (plan != null && !useJpegFallback) {
-                    val newest = remember { app.assets.list().firstOrNull() }
+                    var newest by remember { mutableStateOf(app.assets.list().firstOrNull()) }
                     RawCameraScreen(
                         app = app,
                         manager = manager,
@@ -160,9 +216,17 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
                         initialEv = captureEv,
                         onExposureChanged = { captureEv = it },
                         onLook = { captureLook = it.name },
+                        settings = captureSettings,
+                        onSettings = {
+                            it.save(app.capturePreferences)
+                            captureSettings = it
+                        },
                         latest = newest,
                         onGallery = { screen = "gallery" },
-                        onPicture = ::openEditor,
+                        onPicture = { asset ->
+                            newest = asset
+                            if (screen == "camera" && captureSettings.openEditor) openEditor(asset)
+                        },
                         onJpegFallback = { useJpegFallback = true },
                     )
                 } else {
