@@ -36,6 +36,21 @@ class PreviewColorTest {
     }
 
     @Test
+    fun finderCollectionMatchesNativeProfilesAndHasDistinctFallbacks() {
+        assertEquals(Look.Daylight, Recipe().look)
+        assertEquals(listOf("daylight", "marigold", "linen", "postcard", "slate", "alpine", "silver"),
+            Look.collection.map { it.id })
+        assertEquals((4..10).toList(), Look.collection.map { it.nativeId })
+        assertEquals(7, Look.collection.map { previewColorMatrix(it).toList() }.distinct().size)
+        val silver = apply(previewColorMatrix(Look.Silver), 180f, 100f, 50f)
+        assertTrue(silver.all { it == silver.first() })
+        val sun = apply(previewColorMatrix(Look.Marigold), 150f, 150f, 150f)
+        assertTrue(sun[0] > sun[1] && sun[1] > sun[2])
+        val shadow = apply(previewColorMatrix(Look.Slate), 40f, 40f, 40f)
+        assertTrue(shadow[0] < shadow[2])
+    }
+
+    @Test
     fun allPreviewsPreserveAlpha() {
         for (look in Look.entries) {
             val matrix = previewColorMatrix(look)

@@ -179,13 +179,18 @@ internal fun CaptureLooks(look: Look, enabled: Boolean, onLook: (Look) -> Unit, 
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("LOOK  ▾", color = Paper.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
-            Text(look.shortLabel, color = Amber, style = MaterialTheme.typography.labelLarge)
+            Text(look.label, color = Amber, style = MaterialTheme.typography.labelLarge)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            Look.entries.forEach { item ->
+            Look.collection.forEach { item ->
                 DropdownMenuItem(
                     modifier = Modifier.semantics { selected = item == look },
-                    text = { Text(item.label, color = if (item == look) Amber else Paper) },
+                    text = {
+                        Column(Modifier.padding(vertical = 5.dp)) {
+                            Text(item.label, color = if (item == look) Amber else Paper)
+                            Text(item.description, color = Paper.copy(alpha = 0.72f), style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
                     onClick = {
                         open = false
                         onLook(item)

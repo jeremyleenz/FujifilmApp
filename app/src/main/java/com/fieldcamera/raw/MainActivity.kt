@@ -174,7 +174,7 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
     var screen by rememberSaveable { mutableStateOf("camera") }
     var selected by rememberSaveable { mutableStateOf("") }
     var returnTo by rememberSaveable { mutableStateOf("camera") }
-    var captureLook by rememberSaveable { mutableStateOf(Look.Natural.name) }
+    var captureLook by rememberSaveable { mutableStateOf(Look.Daylight.name) }
     var captureEv by rememberSaveable { mutableDoubleStateOf(0.0) }
     var useJpegFallback by rememberSaveable { mutableStateOf(false) }
     var captureSettings by remember { mutableStateOf(CaptureSettings.read(app.capturePreferences)) }
@@ -212,7 +212,7 @@ private fun FieldScreen(app: RawApp, permitted: Boolean, blocked: Boolean, reque
                         app = app,
                         manager = manager,
                         plan = plan,
-                        look = Look.valueOf(captureLook),
+                        look = Look.collection.firstOrNull { it.name == captureLook } ?: Look.Daylight,
                         initialEv = captureEv,
                         onExposureChanged = { captureEv = it },
                         onLook = { captureLook = it.name },

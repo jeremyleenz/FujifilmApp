@@ -72,7 +72,10 @@ internal class LookPreviewView(
     @RequiresApi(33)
     private fun applySharedLook(look: Look) {
         val shader = RuntimeShader(PreviewLookShader)
-        shader.setFloatUniform("look", renderer.displayLook(look.nativeId))
+        val values = renderer.displayLook(look.nativeId)
+        shader.setFloatUniform("look", values.copyOfRange(0, 4))
+        shader.setFloatUniform("curve", values.copyOfRange(4, 8))
+        shader.setFloatUniform("hues", values.copyOfRange(8, 12))
         setLayerPaint(null)
         setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "finder"))
     }

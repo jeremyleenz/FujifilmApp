@@ -8,7 +8,7 @@ The viewfinder applies a hardware colour transform to the camera preview as soon
 
 The gallery editor measures its photo pane in physical pixels and limits the preview long edge to 960–1728 pixels, subject to the available DNG resolution. It averages the source area covered by each preview pixel in linear light. A calibrated preview uses the same regional fit across pane sizes. On larger panes, slider and colour pad changes can draw a 960-pixel frame while moving, followed by the detailed frame after 120 ms without another change. Opening a photo, switching looks and comparing with Base use the detailed frame directly. It reuses them to draw new preview frames in the background as adjustments change. Preview updates follow the latest settings, and recipe saves happen separately. A full-size JPEG export still develops the original DNG at full resolution.
 
-Style strength blends the base RAW development at 0% with the selected look and Colour/Tone adjustments at 100%. Editing exposure applies at every strength. New captures use version 8. Versions 1–7 reopen with their saved rendering. Exposure edits retain the version, and colour, tone or strength changes on older recipes use the version 4 blend and legacy exposure calibration. Hold to compare uses the matching calibration. **Restore capture** restores the capture-time recipe and its original look version.
+Style strength blends the base RAW development at 0% with the selected look and Colour/Tone adjustments at 100%. Editing exposure applies at every strength. New captures use version 9. Versions 1–8 reopen with their saved rendering. Selecting a new look upgrades the edit to version 9. The original capture recipe still determines which calibration measurements are available. Exposure edits retain the version. Changes to colour, tone or strength on recipes older than version 4 adopt the version 4 blend. Hold to compare uses the matching calibration. **Restore capture** restores the capture-time recipe and its original look version.
 
 ## Capture and storage
 
@@ -20,7 +20,7 @@ Each capture has a read-only `original.dng`, an immutable capture recipe, replac
 
 ## Live viewfinder and capture matching
 
-The live view keeps the camera texture on the GPU. On Android 13 and later an AGSL render effect applies the version 6 colour and tone transform in linear sRGB. The native RAW renderer shares the preset parameters and applies that transform to its developed base image. Older Android versions use a colour matrix approximation. Version 7 retains this look transform and changes the neutral development beneath it.
+The live view keeps the camera texture on the GPU. On Android 13 and later an AGSL render effect applies the version 9 colour and tone transform in linear sRGB. The native RAW renderer shares the preset parameters and applies that transform to its developed base image. Older Android versions use a colour matrix approximation. Earlier looks remain readable while the new profiles are being evaluated.
 
 At shutter press PixelCopy samples the ungraded camera texture at 128 × 128 before the display look. A camera still request also targets a small YUV reader when available. The still reference is accepted only when its timestamp matches both the RAW and sensor metadata. The app waits up to 150 ms after the RAW and metadata arrive and can retry without a rejected stream. The texture is preferred because the still output can have different processing. If the EV dial changed in the last 200 ms, the texture is missing or its median differs from the paired reading by more than 40 codes, the app uses the paired measurement when available. Without either reading it uses camera metadata.
 
@@ -34,7 +34,7 @@ Shadow filtering estimates local colour with an edge-weighted grid of 8 × 8 sen
 
 When supported, the app requests the same uncorrected sensor geometry for both streams with video stabilization off. It records the physical sensor's usable crop and centers the preview aspect ratio within it. The editor and JPEG export use the recorded crop after decoding, while the complete DNG remains available for export.
 
-On a Pixel, frame a static scene with a backlit window. Use Natural and Warm and check **Photo details** for **Colour and tone from viewfinder** or **Colour and tone from still frame**. Compare window edges, room brightness, and shadow colour with the live view and exported JPEG. Repeat in daylight and under indoor light with skin tones. Confirm smooth preview motion, a quick shutter, and correct fallback behaviour after a rapid EV adjustment. The Pixel's local processing can still differ from single-frame RAW development.
+On a Pixel, frame a static scene with a backlit window. Use Daylight and Marigold and check **Photo details** for **Colour and tone from viewfinder** or **Colour and tone from still frame**. Compare window edges, room brightness, and shadow colour with the live view and exported JPEG. Repeat in daylight and under indoor light with skin tones. Confirm smooth preview motion, a quick shutter, and correct fallback behaviour after a rapid EV adjustment. The Pixel's local processing can still differ from single-frame RAW development.
 
 ## Development pipeline
 
@@ -44,14 +44,19 @@ On a Pixel, frame a static scene with a backlit window. Use Natural and Warm and
 
 | Look | Rendering at full strength |
 | --- | --- |
-| Natural | Neutral white balance, gentle midtone lift, restrained saturation, no added grain or sharpening |
-| Muted | Lower saturation, slightly warm neutrals, deeper shadows, softer highlights and light grain |
-| Warm | More red and less blue, gently compressed highlights and fine grain |
-| Monochrome | A 30/58/12 red, green and blue mix at centre, deeper shadows, modest local detail and fine luminance grain |
+| Daylight | Neutral whites, restrained saturation, gentle contrast and no added grain |
+| Marigold | Warm highlights, softer greens, lifted blacks and fine grain |
+| Linen | Lower contrast, subdued colour with red separation and a soft shoulder |
+| Postcard | Pronounced shadows, rich reds and blues, restrained greens |
+| Slate | Cool shadows, subdued blues and greens, earthy reds |
+| Alpine | Selective green and blue saturation with a gentler response for reds |
+| Silver | A 30/58/12 channel mix, pronounced tonal separation and luminance grain |
 
-Monochrome's horizontal filter varies the channel weights while keeping their sum at one. Grain is deterministic and scales with strength. The live preview uses a display-space approximation. The editor preview and export share the native look functions.
+These are original, film-inspired profiles. The native table in `film.h` drives both JPEG paths, the editor and the Android 13+ shader. Each profile adjusts the neutral linear RGB image with a tone curve, separate shadow and highlight balance, selective primary saturation and shadow chroma attenuation. Near the gamut limit all three colour differences compress together to preserve hue. Detail comes from the DNG with the same edge-aware noise treatment across looks. There is no extra sharpening. Silver's colour filter shifts the weights towards red or blue while keeping their sum at one.
 
-LibRaw was chosen for its mature CFA/DNG decoding, calibration metadata, supported Bayer development, and manageable NDK integration. Adobe's DNG SDK is a candidate if a real Pixel sample needs additional opcode, gain-map, or profile support. This build does not run the Adobe DNG SDK or implement geometric lens correction beyond the sensor crop. Check corner colour and brightness on the Pixel before judging Natural. [Third-party sources and licenses](third_party/README.md)
+Grain is deterministic, neutral across channels and strongest in the midtones. It scales with strength. The finder omits grain to keep live frames stable. Viewfinder matching still depends on the quality of the camera's neutral reference.
+
+LibRaw was chosen for its mature CFA/DNG decoding, calibration metadata, supported Bayer development, and manageable NDK integration. Adobe's DNG SDK is a candidate if a real Pixel sample needs additional opcode, gain-map, or profile support. This build does not run the Adobe DNG SDK or implement geometric lens correction beyond the sensor crop. Check corner colour and brightness on the Pixel before judging Daylight. [Third-party sources and licenses](third_party/README.md)
 
 ## Host tests
 
@@ -69,7 +74,7 @@ The native test generates its own CFA DNG. It measures full-frame pixel errors w
 
 The Linux x86-64 host developed one generated 4000 × 3000 DNG into a full-size Natural JPEG in **2.02 s** with roughly **124 MiB** peak process RSS. Its 1280 × 960 Natural preview took **0.23 s**. These are single host measurements on synthetic data. The app reports shutter-to-DNG-save time and full-resolution development time for device testing.
 
-On the Pixel 9 Pro, capture and export one DNG before starting the quality comparison. With a colourful subject in the live viewfinder, switch between all four looks in both orientations. Check that the colours change without losing the preview or shifting the frame, and that the selected look opens in the editor. In the editor, drag colour, tone, and strength slowly in both directions and check that the image follows without waiting for your finger to lift. Confirm the selected sensor ID, DNG dimensions, orientation, and capture metadata in an external editor. Reopen a photo after relaunch and compare the DNG before and after editing by checksum. Verify that JPEG and DNG exports open outside the app.
+On the Pixel 9 Pro, capture and export one DNG before starting the quality comparison. With a colourful subject in the live viewfinder, switch between all seven looks in both orientations. Check that the colours change without losing the preview or shifting the frame, and that the selected look opens in the editor. In the editor, drag colour, tone, and strength slowly in both directions and check that the image follows without waiting for your finger to lift. Confirm the selected sensor ID, DNG dimensions, orientation, and capture metadata in an external editor. Reopen a photo after relaunch and compare the DNG before and after editing by checksum. Verify that JPEG and DNG exports open outside the app.
 
 Walk the same scenes with the Pixel camera app and Velveta. Use the same main-camera framing, comparable metering points, and the same viewing brightness.
 

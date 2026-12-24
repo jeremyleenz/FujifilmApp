@@ -1,4 +1,5 @@
 #include "render.h"
+#include "film.h"
 #include <android/bitmap.h>
 #include <jni.h>
 #include <exception>
@@ -123,9 +124,17 @@ Java_com_fieldcamera_raw_RawRenderer_closeEditorPreview(JNIEnv*, jobject, jlong 
 
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_fieldcamera_raw_RawRenderer_displayLook(JNIEnv* env, jobject, jint look) {
-    const auto style = displayLook(look);
-    const jfloat values[] = {style.saturation, style.warmth, style.contrast, style.monochrome ? 1.f : 0.f};
-    auto result = env->NewFloatArray(4);
-    if (result) env->SetFloatArrayRegion(result, 0, 4, values);
+    if (look < film::firstId || look >= film::endId) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Unknown finder look");
+        return nullptr;
+    }
+    const auto p = film::profile(look);
+    const jfloat values[] = {
+        p.saturation, p.shadows, p.sunlight, p.monochrome,
+        p.contrast, p.lift, p.shoulder, p.midtones,
+        p.reds, p.greens, p.blues, p.shadowDenoise,
+    };
+    auto result = env->NewFloatArray(12);
+    if (result) env->SetFloatArrayRegion(result, 0, 12, values);
     return result;
 }

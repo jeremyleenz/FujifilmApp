@@ -4,6 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,6 +31,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,15 +101,22 @@ internal fun EditorLayout(
 }
 
 @Composable
-private fun LookOption(look: Look, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun LookOption(look: Look, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected) {
+        if (selected) requester.bringIntoView()
+    }
     Box(
-        modifier.heightIn(min = 48.dp)
+        Modifier.bringIntoViewRequester(requester).heightIn(min = 48.dp)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 6.dp)
             .background(if (selected) Amber.copy(alpha = 0.14f) else Color.Transparent, MaterialTheme.shapes.small),
         contentAlignment = Alignment.Center,
     ) {
-        Text(look.shortLabel, color = if (selected) Amber else Paper, style = MaterialTheme.typography.labelMedium)
+        Text(
+            look.label, Modifier.padding(horizontal = 12.dp), maxLines = 1,
+            color = if (selected) Amber else Paper, style = MaterialTheme.typography.labelLarge,
+        )
     }
 }
 
@@ -133,9 +145,12 @@ internal fun EditorControls(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(Modifier.weight(1f).selectableGroup()) {
-                Look.entries.forEach { look ->
-                    LookOption(look, draft.look == look, editable, Modifier.weight(if (look == Look.Natural) 1.15f else 1f)) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup()) {
+                if (draft.look.legacy) {
+                    LookOption(draft.look, selected = true, enabled = false) {}
+                }
+                Look.collection.forEach { look ->
+                    LookOption(look, draft.look == look, editable) {
                         onEdit(draft.withStyle(look = look))
                     }
                 }
@@ -168,7 +183,7 @@ internal fun EditorControls(
                     val adjustment = formatExposure(draft.editingEv.toDouble(), locale)
                     AdjustmentSlider(
                         label = Tool.Exposure.label, value = draft.editingEv, range = -4f..4f,
-                        reading = "$adjustment EV", start = "−4", end = "+4", enabled = editable,
+                        reading = adjustment, start = "−4", end = "+4", enabled = editable,
                     ) { onEdit(draft.copy(editingEv = it)) }
                 }
             }
@@ -286,7 +301,7 @@ private fun StylePad(recipe: Recipe, enabled: Boolean, onAdjust: (Float, Float) 
     val adjust by rememberUpdatedState(onAdjust)
     val locale = LocalLocale.current.platformLocale
     val shape = MaterialTheme.shapes.medium
-    val mono = recipe.look == Look.Monochrome
+    val mono = recipe.look.monochrome
     val gradient = Brush.horizontalGradient(
         if (mono) listOf(Color(0xFF1C2635), Color(0xFF242424), Color(0xFF422827))
         else listOf(Color(0xFF22313E), Color(0xFF242624), Color(0xFF403125)),

@@ -14,8 +14,8 @@ android {
         applicationId = "com.fieldcamera.raw"
         minSdk = 29
         targetSdk = 37
-        versionCode = 24
-        versionName = "0.4.12"
+        versionCode = 27
+        versionName = "0.5.2"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake {

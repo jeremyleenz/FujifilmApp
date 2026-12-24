@@ -18,10 +18,10 @@ class AssetStoreTest {
         val folder = temporary.newFolder()
         val store = AssetStore(folder)
         val original = byteArrayOf(73, 73, 42, 0)
-        val warmCapture = Recipe(Look.Warm)
+        val warmCapture = Recipe(Look.Marigold)
         val pending = store.begin().also { it.master.writeBytes(original) }
         val photo = store.commit(pending, warmCapture, metadata, saveJpeg = true)
-        store.saveRecipe(photo, Recipe(Look.Muted, editingEv = 2f))
+        store.saveRecipe(photo, Recipe(Look.Silver, editingEv = 2f))
 
         val reopened = AssetStore(folder).list().single()
         assertTrue(reopened.cameraRollPending.isFile)
@@ -107,7 +107,7 @@ class AssetStoreTest {
         val pending = store.begin()
         val source = byteArrayOf(42)
         pending.master.writeBytes(source)
-        val legacy = Recipe(lookVersion = 3, colour = 0.2f, tone = -0.3f, strength = 0.6f, editingEv = 0.2f)
+        val legacy = Recipe(Look.Natural, lookVersion = 3, colour = 0.2f, tone = -0.3f, strength = 0.6f, editingEv = 0.2f)
         val asset = store.commit(pending, legacy, metadata)
         assertEquals(legacy, asset.recipe.withStyle(strength = 0.6f))
         assertEquals(
@@ -128,12 +128,35 @@ class AssetStoreTest {
     fun comparisonAndSlidersKeepTheExposureCalibrationOfOlderPhotos() {
         val old = Recipe(Look.Muted, lookVersion = 4, colour = 0.4f, editingEv = 1.6f)
         assertEquals(old.copy(strength = 0.1f), old.withStyle(strength = 0.1f))
-        assertEquals(Recipe(lookVersion = 4, strength = 0f, editingEv = 1.6f), old.base())
+        assertEquals(Recipe(Look.Natural, lookVersion = 4, strength = 0f, editingEv = 1.6f), old.base())
         for (look in listOf(Look.Warm, Look.Monochrome)) {
             val current = old.withStyle(look = look)
             assertEquals(Recipe(look, lookVersion = 5, colour = 0.4f, editingEv = 1.6f), current)
-            assertEquals(Recipe(lookVersion = 5, strength = 0f, editingEv = 1.6f), current.base())
+            assertEquals(Recipe(Look.Natural, lookVersion = 5, strength = 0f, editingEv = 1.6f), current.base())
         }
+    }
+
+    @Test
+    fun newLooksOnOlderPhotosKeepTheOriginalRecoverable() {
+        val folder = temporary.newFolder()
+        val store = AssetStore(folder)
+        val staged = store.begin()
+        val source = byteArrayOf(25, 38, 11)
+        staged.master.writeBytes(source)
+        val old = Recipe(Look.Warm, 8, colour = .2f, tone = -.4f, strength = .47f, editingEv = .8f)
+        val asset = store.commit(staged, old, metadata)
+        for (look in Look.collection) {
+            val changed = old.withStyle(look = look)
+            assertEquals(Recipe(look, 9, .2f, -.4f, .47f, .8f), changed)
+            assertEquals(Recipe(strength = 0f, editingEv = .8f), changed.base())
+            store.saveRecipe(asset, changed)
+            val reopened = AssetStore(folder).list().single()
+            assertEquals(changed, reopened.recipe)
+            assertEquals(old, reopened.captureRecipe)
+        }
+        store.saveRecipe(asset, asset.captureRecipe)
+        assertEquals(old, asset.recipe)
+        assertArrayEquals(source, asset.master.readBytes())
     }
 
     @Test

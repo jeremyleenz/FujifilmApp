@@ -8,31 +8,47 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.Properties
 import java.util.UUID
 
-internal enum class Look(val id: String, val label: String, val nativeId: Int) {
+internal enum class Look(val id: String, val label: String, val nativeId: Int, val description: String = "") {
     Natural("natural", "Natural", 0),
     Muted("muted", "Muted", 1),
     Warm("warm", "Warm", 2),
-    Monochrome("monochrome", "Monochrome", 3);
+    Monochrome("monochrome", "Monochrome", 3),
 
-    val shortLabel: String get() = if (this == Monochrome) "Mono" else label
+    Daylight("daylight", "Daylight", 4, "Balanced colour · Natural contrast"),
+    Marigold("marigold", "Marigold", 5, "Golden light · Gentle blacks"),
+    Linen("linen", "Linen", 6, "Soft colour · Creamy highlights"),
+    Postcard("postcard", "Postcard", 7, "Rich reds · Deep blues"),
+    Slate("slate", "Slate", 8, "Subdued colour · Cool shadows"),
+    Alpine("alpine", "Alpine", 9, "Vivid greens · Clear skies"),
+    Silver("silver", "Silver", 10, "Monochrome · Fine grain");
+
+    val monochrome get() = this == Silver || this == Monochrome
+    val legacy get() = nativeId < 4
+
+    companion object {
+        val collection = entries.filterNot { it.legacy }
+    }
 }
 
 internal data class Recipe(
-    val look: Look = Look.Natural,
-    val lookVersion: Int = CURRENT_LOOK_VERSION,
+    val look: Look = Look.Daylight,
+    val lookVersion: Int = if (look.legacy) 8 else CURRENT_LOOK_VERSION,
     val colour: Float = 0f,
     val tone: Float = 0f,
     val strength: Float = 1f,
     val editingEv: Float = 0f,
 ) {
     init {
-        require(lookVersion in 1..CURRENT_LOOK_VERSION)
+        require(lookVersion in 1..CURRENT_LOOK_VERSION && look.legacy == (lookVersion < 9))
         require(lookVersion >= 5 || look == Look.Natural || look == Look.Muted)
         require(colour in -1f..1f && tone in -1f..1f && strength in 0f..1f && editingEv in -4f..4f)
     }
 
     // Compare with the same RAW exposure calibration that the saved edit uses.
-    fun base() = Recipe(lookVersion = maxOf(4, lookVersion), strength = 0f, editingEv = editingEv)
+    fun base() = Recipe(
+        look = if (look.legacy) Look.Natural else Look.Daylight,
+        lookVersion = maxOf(4, lookVersion), strength = 0f, editingEv = editingEv,
+    )
 
     fun withStyle(
         look: Look = this.look,
@@ -46,7 +62,11 @@ internal data class Recipe(
         return copy(
             look = look, colour = colour, tone = tone, strength = strength,
             // Adjusting a slider on an old photo must not change its exposure calibration.
-            lookVersion = if (look != this.look) maxOf(5, lookVersion) else maxOf(4, lookVersion),
+            lookVersion = when {
+                !look.legacy -> CURRENT_LOOK_VERSION
+                look != this.look -> maxOf(5, lookVersion)
+                else -> maxOf(4, lookVersion)
+            },
         )
     }
 
@@ -61,7 +81,7 @@ internal data class Recipe(
     }
 
     companion object {
-        const val CURRENT_LOOK_VERSION = 8
+        const val CURRENT_LOOK_VERSION = 9
 
         fun read(file: File): Recipe {
             val p = properties(file)

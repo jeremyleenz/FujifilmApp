@@ -1,4 +1,5 @@
 #include "render.h"
+#include "film.h"
 #include "regional_match.h"
 #include "dng_decoder.h"
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <setjmp.h>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -106,11 +108,11 @@ struct Rendering {
     float filter;
     bool usesDisplayLook = false;
     DisplayLook display{};
+    std::optional<film::Profile> filmProfile;
 };
 
 Rendering parameters(Recipe recipe, float whiteBalanceScale) {
     const bool current = recipe.version >= 5;
-    const Look& preset = current ? looks[recipe.look] : legacyLooks[recipe.look];
     const float strength = unit(recipe.strength);
     const float tone = std::clamp(recipe.tone, -1.0f, 1.0f);
     const float colour = std::clamp(recipe.colour, -1.0f, 1.0f);
@@ -118,11 +120,23 @@ Rendering parameters(Recipe recipe, float whiteBalanceScale) {
         const bool base = strength == 0.f;
         const Look neutral{1.f, 0.f, 0.05f, 0.72f, 0.34f, 0.f, 0.f};
         const float gain = whiteBalanceScale * std::exp2(std::clamp(recipe.exposure, -4.f, 4.f));
+        if (recipe.version == film::version) {
+            auto profile = film::profile(recipe.look);
+            if (!profile.monochrome) {
+                profile.shadows += 0.20f * colour;
+                profile.sunlight += 0.32f * colour;
+            }
+            profile.contrast += 0.42f * tone;
+            Rendering result{neutral, gain, 0.12f, false, false, colour, !base, {}, profile};
+            if (!base) result.look.grain = profile.grain;
+            return result;
+        }
         auto display = displayLook(recipe.look);
         if (!display.monochrome) display.warmth += 0.14f * colour;
         display.contrast = std::clamp(display.contrast + 0.35f * tone, -0.6f, 0.6f);
         return {neutral, gain, 0.12f, false, false, colour, !base, display};
     }
+    const Look& preset = current ? looks[recipe.look] : legacyLooks[recipe.look];
     if (current) {
         // The version 5 plan evaluates only the two endpoints. Style controls never
         // affect the shared base, including the channel mix used by Monochrome.
@@ -158,8 +172,10 @@ struct RenderPlan {
 };
 
 RenderPlan renderPlan(Recipe recipe, float whiteBalanceScale, ExposureMatch match) {
-    if (recipe.version < 1 || recipe.version > 8 || recipe.look < 0 ||
-        recipe.look >= (recipe.version >= 5 ? 4 : 2) ||
+    if (recipe.version < 1 || recipe.version > film::version || recipe.look < 0 ||
+        (recipe.version == film::version
+            ? recipe.look < film::firstId || recipe.look >= film::endId
+            : recipe.look >= (recipe.version >= 5 ? 4 : 2)) ||
         !std::isfinite(recipe.colour) || !std::isfinite(recipe.tone) ||
         !std::isfinite(recipe.strength) || !std::isfinite(recipe.exposure)) {
         throw std::invalid_argument("Unsupported rendering recipe");
@@ -216,7 +232,7 @@ RGB renderColor(RGB rgb, const Rendering& style) {
             displayY + chroma.b * gamut};
 }
 
-// Keep this display-linear transform in sync with the viewfinder shader.
+// Reproduce the original display transform for saved versions 6–8.
 RGB applyDisplayLook(RGB rgb, const DisplayLook& look, float filter) {
     const float warmth = look.warmth * unit((luminance(rgb) - 0.015f) / 0.145f);
     rgb.r *= 1.f + warmth;
@@ -232,6 +248,12 @@ RGB applyDisplayLook(RGB rgb, const DisplayLook& look, float filter) {
             unit(tone + (rgb.b - y) * look.saturation)};
 }
 
+inline RGB grade(RGB rgb, const Rendering& style) {
+    if (!style.usesDisplayLook) return rgb;
+    if (style.filmProfile) return film::grade(rgb, *style.filmProfile, style.filter);
+    return applyDisplayLook(rgb, style.display, style.filter);
+}
+
 inline RGB developCalibrated(RGB sample, const RenderPlan& plan) {
     // Prepared samples have already been calibrated in linear light. Edit
     // exposure before rolling off highlights, and grade the base only once.
@@ -242,7 +264,7 @@ inline RGB developCalibrated(RGB sample, const RenderPlan& plan) {
     };
     const RGB base{display(sample.r), display(sample.g), display(sample.b)};
     if (!plan.selected.usesDisplayLook) return base;
-    const auto styled = applyDisplayLook(base, plan.selected.display, plan.selected.filter);
+    const auto styled = grade(base, plan.selected);
     return {base.r + (styled.r - base.r) * plan.fraction,
             base.g + (styled.g - base.g) * plan.fraction,
             base.b + (styled.b - base.b) * plan.fraction};
@@ -308,7 +330,7 @@ RGB develop(const Source& image, int x, int y, const RenderPlan& plan) {
         const RGB developed = renderColor(
             {rgb.r * correction * plan.match.redGain, rgb.g * correction,
              rgb.b * correction * plan.match.blueGain}, style);
-        return style.usesDisplayLook ? applyDisplayLook(developed, style.display, style.filter) : developed;
+        return grade(developed, style);
     };
     const RGB selected = apply(plan.selected);
     if (!blend) return selected;
@@ -340,7 +362,7 @@ std::uint8_t encode(float linear, float grain) {
 // statistics only. Both endpoints of every edit use this same monotone curve.
 ExposureMatch matchExposure(const Image& image, float wb, const CaptureLight& light) {
     const auto& target = light.deciles;
-    if (light.look < 0 || light.look >= 4 || target.front() < 0 || target.back() > 255 ||
+    if (light.look < 0 || light.look >= (light.neutralReference ? film::endId : film::firstId) || target.front() < 0 || target.back() > 255 ||
         target.back() - target.front() < 12 || !std::is_sorted(target.begin(), target.end())) {
         return {std::clamp(light.boostPercent, 100, 400) / 100.f, 0.f};
     }
@@ -641,8 +663,12 @@ private:
     }
 };
 
-float grainAt(int x, int y, float amount) {
+float grainAt(int x, int y, float amount, const RGB& rgb, const RenderPlan& plan) {
     if (amount == 0.0f) return 0.0f;
+    if (plan.selected.filmProfile) {
+        const float y = unit(luminance(rgb));
+        amount *= (1.f - y) * unit(14.f * y);
+    }
     std::uint32_t value = (static_cast<std::uint32_t>(x) * 0x9e3779b9u) ^
                           (static_cast<std::uint32_t>(y) * 0x85ebca6bu);
     value ^= value >> 16;
@@ -691,7 +717,7 @@ bool writeJpeg(FILE* file, const PreparedImage& image, int width, int height, co
         for (int x = 0; x < width; ++x) {
             int sx = static_cast<int>((static_cast<std::int64_t>(2 * x + 1) * image.outputWidth()) / (2 * width));
             const RGB rgb = develop(image, sx, sy, plan);
-            const float grain = grainAt(sx, sy, grainAmount);
+            const float grain = grainAt(sx, sy, grainAmount, rgb, plan);
             row[3 * x] = encode(rgb.r, grain);
             row[3 * x + 1] = encode(rgb.g, grain);
             row[3 * x + 2] = encode(rgb.b, grain);
@@ -886,7 +912,7 @@ void EditorPreview::render(Recipe recipe, std::uint8_t* rgba, std::size_t stride
                 const RGB rgb = plan.match.calibrated
                     ? developCalibrated(samples[static_cast<std::size_t>(sy) * width + sx], plan)
                     : develop(*this, sx, sy, plan);
-                const float grain = grainAt(sx, sy, grainAmount);
+                const float grain = grainAt(sx, sy, grainAmount, rgb, plan);
                 row[4 * x] = encode(rgb.r, grain);
                 row[4 * x + 1] = encode(rgb.g, grain);
                 row[4 * x + 2] = encode(rgb.b, grain);

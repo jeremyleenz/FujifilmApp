@@ -1,7 +1,10 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#F7EFDF" android:strokeWidth="4.5"
-        android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M44,33H33V44M64,33H75V44M33,64V75H44M75,64V75H64" />
-    <path android:fillColor="#EAC286" android:pathData="M54,43L65,54L54,65L43,54Z" />
+    <!-- Two blades form the V. The gap stays visible when the system tints the mark. -->
+    <path
+        android:fillColor="#F7EFDF"
+        android:pathData="M32,34H41.5Q43,34 43.7,35.4L56.1,62.3L50,74.8L29.8,37.6Q28,34 32,34Z" />
+    <path
+        android:fillColor="#EAC286"
+        android:pathData="M66.8,34H76Q79.6,34 77.9,37.6L60.1,73.1Q58.2,76.8 54.1,76.8H52.5L59.5,62.3L55.6,53.8L64.7,35.5Q65.4,34 66.8,34Z" />
 </vector>

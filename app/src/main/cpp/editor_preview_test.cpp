@@ -1,4 +1,5 @@
 #include "render.h"
+#include "film.h"
 
 #include <algorithm>
 #include <chrono>
@@ -83,7 +84,7 @@ int main(int argc, char* argv[]) {
         if (neutral == adjustedBase || neutral == render({0, 4, 0.f, 0.f, 0.f, 0.f}))
             throw std::runtime_error("Version 4 base must exclude Colour/Tone and retain editing exposure");
         const auto checkBlend = [&](int look, int version) {
-            const auto base = render({0, version, 0.f, 0.f, 0.f, 1.6f});
+            const auto base = render({version == film::version ? film::firstId : 0, version, 0.f, 0.f, 0.f, 1.6f});
             if (base != render({look, version, -1.f, 1.f, 0.f, 1.6f}))
                 throw std::runtime_error("Look or style pad affected zero strength");
             const auto full = render({look, version, -1.f, 1.f, 1.f, 1.6f});
@@ -110,10 +111,26 @@ int main(int argc, char* argv[]) {
             checkBlend(look, 6);
             checkBlend(look, 7);
         }
+        for (int id = film::firstId; id < film::endId; ++id) {
+            checkBlend(id, film::version);
+            const auto profile = film::profile(id);
+            float last = -1.f;
+            for (int i = 0; i <= 256; ++i) {
+                const float v = i / 256.f;
+                const auto pixel = film::grade({v,v,v}, profile, 0.f);
+                const float y = .2126f * pixel.r + .7152f * pixel.g + .0722f * pixel.b;
+                if (!(y > last && y <= 1.f))
+                    throw std::runtime_error("Non-monotonic neutral wedge");
+                last = y;
+            }
+        }
+        const auto silverBlue = render({10, 9, -1.f, 0.f, 1.f, 0.f});
+        const auto silverRed = render({10, 9, 1.f, 0.f, 1.f, 0.f});
+        if (silverBlue == silverRed) throw std::runtime_error("Silver filter had no effect");
         const auto blue = render({3, 5, -1.f, 0.f, 1.f, 0.f});
         const auto red = render({3, 5, 1.f, 0.f, 1.f, 0.f});
         if (red == blue) throw std::runtime_error("Monochrome filter had no effect");
-        for (const auto* pixels : {&blue, &red}) {
+        for (const auto* pixels : {&blue, &red, &silverBlue, &silverRed}) {
             for (std::size_t i = 0; i < pixels->size(); i += 4) {
                 if ((*pixels)[i] != (*pixels)[i+1] || (*pixels)[i] != (*pixels)[i+2])
                     throw std::runtime_error("Colour leaked into Monochrome");
@@ -270,6 +287,12 @@ int main(int argc, char* argv[]) {
             if (corrected.calibrationMode() != 2 || correctedError >= 0.7 * initialError)
                 throw std::runtime_error("Failed to reduce spatial colour errors");
             const auto first = frame;
+            for (int id = film::firstId; id < film::endId; ++id) {
+                corrected.render({id,9,1,-1,0,0}, frame.data(), width*4);
+                if (first != frame) throw std::runtime_error("Film look changed calibrated Base");
+                corrected.render({id,9,0,0,1,0}, frame.data(), width*4);
+                if (first == frame) throw std::runtime_error("Calibrated film look had no effect");
+            }
             const int w = width / 2, h = height / 2, stride = 4 * w + 8;
             std::vector<std::uint8_t> quick(stride * h, 77);
             corrected.render(neutral8, quick.data(), stride, w, h);

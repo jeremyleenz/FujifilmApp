@@ -181,6 +181,21 @@ def main():
         fallback = render("v7-fallback", version=7, light=light).read_bytes()
         assert calibrated != fallback
         assert fallback == render("v7-invalid", version=7, light=light, crop=reference[:-1] + (511,)).read_bytes()
+        collection = ("daylight", "marigold", "linen", "postcard", "slate", "alpine", "silver")
+        outputs = set()
+        for look, name in enumerate(collection, start=4):
+            params = dict(look=look, version=9, light=(look,) + light[1:], crop=reference)
+            full = render(name, **params).read_bytes()
+            assert full == render(name + "-reopen", **params).read_bytes()
+            assert full not in outputs
+            outputs.add(full)
+            zero = render(name + "-base", strength=0, colour=1, tone=-1, **params).read_bytes()
+            assert zero == render("daylight-base-check-" + name, look=4, version=9, light=light,
+                                  crop=reference, strength=0).read_bytes()
+            assert render(name + "-half", strength=.5, **params).read_bytes() not in (full, zero)
+            # The brightness-only fallback must accept every capture ID.
+            assert render(name + "-meter", look=look, version=9, light=(look,) + light[1:]).read_bytes() == (
+                render(name + "-same-meter", look=look, version=9, light=light).read_bytes())
         preview = render("preview", edge=180)
         assert jpeg_size(preview) == (180, 135)
         portrait = folder / "portrait.dng"
