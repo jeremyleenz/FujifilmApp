@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.semantics.contentDescription
@@ -68,7 +70,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class Preview(val bitmap: ImageBitmap? = null, val error: String? = null)
+private data class Preview(val bitmap: ImageBitmap? = null, val error: String? = null, val calibration: Int = 0)
 
 @Composable
 private fun rawPreview(app: RawApp, asset: Asset, recipe: Recipe, edge: Int): Preview {
@@ -89,14 +91,14 @@ private fun rawPreview(app: RawApp, asset: Asset, recipe: Recipe, edge: Int): Pr
 }
 
 @Composable
-private fun editorPreview(app: RawApp, asset: Asset, recipe: Recipe): Preview {
+private fun editorPreview(app: RawApp, asset: Asset, recipe: Recipe, edge: Int): Preview {
+    if (edge == 0) return Preview()
     val recipes = remember(asset.id) { MutableStateFlow(recipe) }
     SideEffect { recipes.value = recipe }
-    val preview by produceState(Preview(), app.renderer, recipes) {
-        value = Preview()
+    val preview by produceState(Preview(), app.renderer, recipes, edge) {
         try {
-            app.renderer.streamEditorPreview(asset, recipes) { bitmap ->
-                value = Preview(bitmap.asImageBitmap())
+            app.renderer.streamEditorPreview(asset, edge, recipes) { bitmap, calibration ->
+                value = Preview(bitmap.asImageBitmap(), calibration = calibration)
             }
         } catch (error: CancellationException) {
             throw error
@@ -179,11 +181,12 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
     var showInfo by remember { mutableStateOf(false) }
     val canCompare = operation == null && !confirmDelete && !showInfo
     val rendering = if (canCompare && comparing) {
-        Recipe(strength = 0f, editingEv = draft.editingEv)
+        draft.base()
     } else {
         draft
     }
-    val preview = editorPreview(app, asset, rendering)
+    var previewEdge by remember(asset.id) { mutableIntStateOf(0) }
+    val preview = editorPreview(app, asset, rendering, previewEdge)
 
     LaunchedEffect(canCompare) {
         if (!canCompare) comparing = false
@@ -302,7 +305,26 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("DNG · ${capture.width} × ${capture.height}")
                     Text("Captured with ${original.look.label}")
-                    Text("Capture EV  ${String.format(locale, "%+.2f", capture.exposureIndex * capture.exposureStep)}")
+                    Text("Capture EV  ${String.format(locale, "%+.2f", capture.captureEv)}")
+                    Text("Edit EV  ${String.format(locale, "%+.1f", draft.editingEv)}")
+                    Text(when {
+                        capture.channelLevels.isNotEmpty() && capture.pairedReference -> "Colour and tone from still frame"
+                        capture.channelLevels.isNotEmpty() -> "Colour and tone from viewfinder"
+                        capture.pairedReference -> "Calibrated from the matching camera frame"
+                        capture.finderLevels.isNotEmpty() -> "Brightness from viewfinder"
+                        capture.postRawBoost > 100 -> "Brightness from camera metadata"
+                        else -> "Standard RAW brightness"
+                    })
+                    if (capture.regions.isNotEmpty() && preview.bitmap != null) {
+                        Text(when (preview.calibration) {
+                            2 -> "Regional correction applied"
+                            1 -> "Global correction only"
+                            else -> "Brightness correction only"
+                        }, style = MaterialTheme.typography.bodySmall)
+                    }
+                    capture.referenceStatus?.takeIf { it != ReferenceStatus.Matched && capture.channelLevels.isEmpty() }?.let {
+                        Text(it.description, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Saved in ${formatTime(capture.captureMs, locale)}")
                 }
             },
@@ -328,7 +350,12 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
             )
         },
         photo = {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxSize().onSizeChanged { size ->
+                    previewEdge = editorPreviewEdge(size.width, size.height)
+                },
+                contentAlignment = Alignment.Center,
+            ) {
                 val image = preview.bitmap
                 when {
                     image != null -> Image(image, "Developed RAW preview", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -354,6 +381,7 @@ internal fun Editor(app: RawApp, asset: Asset, onBack: () -> Unit, onDeleted: ()
                 comparing = comparing,
                 onCompare = { comparing = it },
                 onEdit = { draft = it },
+                captureEv = capture.captureEv,
             )
         },
     )

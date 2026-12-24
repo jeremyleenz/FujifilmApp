@@ -23,7 +23,7 @@ class AssetStoreTest {
         assertTrue(store.list().isEmpty())
         val captureRecipe = Recipe(Look.Muted)
         val asset = store.commit(pending, captureRecipe, metadata)
-        val edits = listOf(Recipe(), Recipe(Look.Muted, colour = -0.4f, tone = 0.7f), Recipe(editingEv = 0.5f))
+        val edits = Look.entries.map { Recipe(it, colour = -0.4f, tone = 0.7f, editingEv = 0.5f) }
         for (recipe in edits) {
             store.saveRecipe(asset, recipe)
             val reopened = AssetStore(folder).list().single()
@@ -34,6 +34,36 @@ class AssetStoreTest {
         }
         store.saveRecipe(asset, asset.captureRecipe)
         assertEquals(captureRecipe, asset.recipe)
+    }
+
+    @Test
+    fun captureLightSurvivesLookAndExposureChangesWithLegacyDefaults() {
+        val file = temporary.newFile()
+        file.writeText(metadata.encode().substringBefore("postRawBoost"))
+        assertEquals(metadata, CaptureMetadata.read(file))
+        file.appendText("finderLevels=2,3,x,5,6,7,8,9,120\npostRawBoost=bad\n")
+        assertEquals(metadata, CaptureMetadata.read(file))
+
+        val measured = metadata.copy(
+            finderLevels = (10..90 step 10).toList(), postRawBoost = 200, pairedReference = true,
+            finderCrop = SensorBounds(0, 125_000, 1_000_000, 875_000), neutralBalance = listOf(1010, 990),
+            referenceStatus = ReferenceStatus.Matched,
+            channelLevels = List(45) { (it % 15) * 16 },
+            regions = List(1024) { it * 1031 },
+        )
+        val store = AssetStore(temporary.newFolder())
+        val pending = store.begin()
+        pending.master.writeBytes(byteArrayOf(1))
+        val capture = Recipe(Look.Monochrome)
+        val asset = store.commit(pending, capture, measured)
+        for (ev in listOf(-4f, 4f)) {
+            val edit = Recipe(Look.Warm, editingEv = ev)
+            store.saveRecipe(asset, edit)
+            val reopened = store.list().single()
+            assertEquals(measured, reopened.metadata)
+            assertEquals(capture, reopened.captureRecipe)
+            assertEquals(edit, reopened.recipe)
+        }
     }
 
     @Test
@@ -61,7 +91,7 @@ class AssetStoreTest {
             legacy.copy(lookVersion = 4, colour = -0.9f, tone = 0.8f),
             asset.recipe.withStyle(colour = -0.9f, tone = 0.8f),
         )
-        assertEquals(legacy.copy(lookVersion = 4, look = Look.Muted), asset.recipe.withStyle(look = Look.Muted))
+        assertEquals(legacy.copy(lookVersion = 5, look = Look.Muted), asset.recipe.withStyle(look = Look.Muted))
         val edited = asset.recipe.withStyle(strength = 0f)
         assertEquals(legacy.copy(lookVersion = 4, strength = 0f), edited)
         store.saveRecipe(asset, edited)
@@ -69,6 +99,18 @@ class AssetStoreTest {
         assertEquals(edited, reopened.recipe)
         assertEquals(legacy, reopened.captureRecipe)
         assertArrayEquals(source, reopened.master.readBytes())
+    }
+
+    @Test
+    fun comparisonAndSlidersKeepTheExposureCalibrationOfOlderPhotos() {
+        val old = Recipe(Look.Muted, lookVersion = 4, colour = 0.4f, editingEv = 1.6f)
+        assertEquals(old.copy(strength = 0.1f), old.withStyle(strength = 0.1f))
+        assertEquals(Recipe(lookVersion = 4, strength = 0f, editingEv = 1.6f), old.base())
+        for (look in listOf(Look.Warm, Look.Monochrome)) {
+            val current = old.withStyle(look = look)
+            assertEquals(Recipe(look, lookVersion = 5, colour = 0.4f, editingEv = 1.6f), current)
+            assertEquals(Recipe(lookVersion = 5, strength = 0f, editingEv = 1.6f), current.base())
+        }
     }
 
     @Test

@@ -17,7 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -101,6 +103,7 @@ internal fun RawCameraScreen(
     }
     val exposure = exposureScale?.let { ExposureSetting(it, state.exposureIndex) }
 
+    val meter = remember(camera) { ViewfinderMeter() }
     val haptics = LocalHapticFeedback.current
     CaptureLayout(
         viewfinder = { modifier ->
@@ -110,6 +113,7 @@ internal fun RawCameraScreen(
                 onSurfaceReleased = { if (surface === it) surface = null },
                 retry = { retry++ },
                 onJpegFallback = onJpegFallback,
+                renderer = app.renderer,
                 modifier = modifier,
             )
         },
@@ -126,8 +130,10 @@ internal fun RawCameraScreen(
         },
         shutterLabel = if (state.busy) "Saving original DNG" else "Capture RAW photograph",
         onCapture = {
-            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-            camera.capture(Recipe(look), plan.rotation(rotation))
+            surface?.let { target ->
+                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                camera.capture(Recipe(look), plan.rotation(rotation), meter.shutter(target))
+            }
         },
         gallery = {
             if (latest == null) {
@@ -150,9 +156,30 @@ internal fun RawCameraScreen(
 
 @Composable
 internal fun CaptureLooks(look: Look, enabled: Boolean, onLook: (Look) -> Unit) {
-    Column(Modifier.widthIn(max = 96.dp).selectableGroup()) {
-        Look.entries.forEach { item ->
-            LookOption(item, look == item, enabled, Modifier.fillMaxWidth()) { onLook(item) }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            Modifier.widthIn(max = 96.dp).fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
+                .background(Amber.copy(alpha = 0.14f))
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Choose look") { open = true }
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("LOOK  ▾", color = Paper.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+            Text(look.shortLabel, color = Amber, style = MaterialTheme.typography.labelLarge)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Look.entries.forEach { item ->
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = item == look },
+                    text = { Text(item.label, color = if (item == look) Amber else Paper) },
+                    onClick = {
+                        open = false
+                        onLook(item)
+                    },
+                )
+            }
         }
     }
 }
@@ -168,6 +195,7 @@ private fun Finder(
     onSurfaceReleased: (Surface) -> Unit,
     retry: () -> Unit,
     onJpegFallback: () -> Unit,
+    renderer: RawRenderer,
     modifier: Modifier,
 ) {
     val publishSurface by rememberUpdatedState(onSurfaceAvailable)
@@ -195,7 +223,8 @@ private fun Finder(
         Box(Modifier.size(width, height).clipToBounds()) {
             AndroidView(
                 factory = { context ->
-                    LookPreviewView(context, plan.preview, { publishSurface(it) }, { releaseSurface(it) })
+                    LookPreviewView(context, plan.preview, renderer,
+                        { publishSurface(it) }, { releaseSurface(it) })
                 },
                 update = { preview ->
                     preview.updateAppearance(look, displayRotation)

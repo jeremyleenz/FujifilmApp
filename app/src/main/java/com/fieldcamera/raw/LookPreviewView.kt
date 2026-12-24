@@ -4,15 +4,20 @@ import android.content.Context
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import androidx.annotation.RequiresApi
 
 /** The camera feeds this texture directly. The selected look only changes how it is drawn. */
 internal class LookPreviewView(
     context: Context,
     private val bufferSize: Size,
+    private val renderer: RawRenderer,
     private val onSurfaceAvailable: (Surface) -> Unit,
     private val onSurfaceReleased: (Surface) -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
@@ -26,10 +31,15 @@ internal class LookPreviewView(
 
     fun updateAppearance(look: Look, rotation: Int) {
         if (look != appliedLook) {
-            // TextureView invalidates when supplied a new layer paint.
-            setLayerPaint(Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(previewColorMatrix(look))
-            })
+            val applied = Build.VERSION.SDK_INT >= 33 && runCatching {
+                applySharedLook(look)
+            }.isSuccess
+            if (!applied) {
+                if (Build.VERSION.SDK_INT >= 31) setRenderEffect(null)
+                setLayerPaint(Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = ColorMatrixColorFilter(previewColorMatrix(look))
+                })
+            }
             appliedLook = look
         }
         if (rotation != displayRotation) {
@@ -58,6 +68,14 @@ internal class LookPreviewView(
     }
 
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+
+    @RequiresApi(33)
+    private fun applySharedLook(look: Look) {
+        val shader = RuntimeShader(PreviewLookShader)
+        shader.setFloatUniform("look", renderer.displayLook(look.nativeId))
+        setLayerPaint(null)
+        setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "finder"))
+    }
 
     fun releaseCameraSurface() {
         val surface = cameraSurface ?: return

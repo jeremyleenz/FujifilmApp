@@ -50,8 +50,13 @@ internal data class CameraPlan(
     val raw: Size,
     val preview: Size,
     val equivalentMm: Double,
+    val reference: Size?,
 ) {
     val sensorId = physicalId ?: openId
+    val distortionOff: Boolean
+        get() = controls.availableCaptureRequestKeys.contains(CaptureRequest.DISTORTION_CORRECTION_MODE) &&
+            sensor.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)
+                ?.contains(CameraMetadata.DISTORTION_CORRECTION_MODE_OFF) == true
     val exposureRange: IntRange
         get() = controls.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
             ?.let { it.lower..it.upper } ?: 0..0
@@ -131,7 +136,11 @@ private fun cameraPlan(
     } else {
         Double.POSITIVE_INFINITY
     }
-    return CameraPlan(parent, physical, sensor, controls, raw, preview, equivalent)
+    val aspect = preview.width.toDouble() / preview.height
+    val reference = map.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
+        .filter { it.width <= 1280 && it.height <= 960 && abs(it.width.toDouble() / it.height - aspect) < 0.015 }
+        .minByOrNull { abs(it.width * it.height - 640 * 480) }
+    return CameraPlan(parent, physical, sensor, controls, raw, preview, equivalent, reference)
 }
 
 internal data class CameraState(
@@ -167,9 +176,11 @@ internal class RawCamera(
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
+    private var referenceReader: ImageReader? = null
     private var preview: Surface? = null
     private var repeating: CaptureRequest.Builder? = null
     private var pending: Pending? = null
+    private var lastExposureChange = 0L
     private var focusGeneration = 0
     private var focusCallback: CameraCaptureSession.CaptureCallback? = null
     private var opening = false
@@ -239,16 +250,42 @@ internal class RawCamera(
         if (token == generation) failSession(message)
     }
 
-    private fun configure(camera: CameraDevice, surface: Surface, token: Int) {
+    private fun configure(camera: CameraDevice, surface: Surface, token: Int, includeReference: Boolean = true) {
+        val referenceSize = plan.reference.takeIf { includeReference }
+        fun retryWithoutReference(error: Exception? = null) {
+            if (token != generation) return
+            if (referenceSize == null) {
+                failSession("This camera could not start preview and full-size RAW together (sensor ${plan.sensorId}).", error)
+            } else {
+                android.util.Log.w(TAG, "Camera reference stream unavailable, retrying RAW session", error)
+                session?.close()
+                session = null
+                closeReaders()
+                configure(camera, surface, token, includeReference = false)
+            }
+        }
         try {
             val rawReader = ImageReader.newInstance(plan.raw.width, plan.raw.height, ImageFormat.RAW_SENSOR, 2)
             reader = rawReader
             preview = surface
             rawReader.setOnImageAvailableListener({ source ->
-                if (token == generation) receiveImage(source)
+                if (token == generation && source === reader) receiveImage(source)
             }, cameraThread)
-            val outputs = listOf(surface, rawReader.surface).map { target ->
-                OutputConfiguration(target).apply { plan.physicalId?.let(::setPhysicalCameraId) }
+            val reference = referenceSize?.let { size ->
+                ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2).also { target ->
+                    referenceReader = target
+                    target.setOnImageAvailableListener({ source ->
+                        if (token == generation && source === referenceReader) receiveReference(source)
+                    }, cameraThread)
+                }
+            }
+            val outputs = listOfNotNull(surface, rawReader.surface, reference?.surface).map { target ->
+                OutputConfiguration(target).apply {
+                    plan.physicalId?.let(::setPhysicalCameraId)
+                    if (target === reference?.surface && Build.VERSION.SDK_INT >= 33) {
+                        timestampBase = OutputConfiguration.TIMESTAMP_BASE_SENSOR
+                    }
+                }
             }
             camera.createCaptureSession(SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
@@ -256,27 +293,25 @@ internal class RawCamera(
                 callbacks,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(configured: CameraCaptureSession) {
-                        if (token != generation) { configured.close(); return }
+                        if (token != generation || reader !== rawReader) { configured.close(); return }
                         try {
                             session = configured
                             repeating = request(camera, CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(surface) }
                             repeatPreview()
                             mutableState.value = mutableState.value.copy(ready = true, error = null)
                         } catch (error: Exception) {
-                            failSession("Could not start the RAW viewfinder.", error)
+                            retryWithoutReference(error)
                         }
                     }
 
                     override fun onConfigureFailed(failed: CameraCaptureSession) {
                         failed.close()
-                        if (token == generation) failSession(
-                            "This camera could not start preview and full-size RAW together (sensor ${plan.sensorId}).",
-                        )
+                        if (token == generation && reader === rawReader) retryWithoutReference()
                     }
                 },
             ))
         } catch (error: Exception) {
-            failSession("This device rejected the physical RAW session (sensor ${plan.sensorId}).", error)
+            retryWithoutReference(error)
         }
     }
 
@@ -285,6 +320,13 @@ internal class RawCamera(
             set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+            if (plan.distortionOff) {
+                set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_OFF)
+            }
+            if (plan.controls.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                    ?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) == true) {
+                set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            }
             if (plan.sensor.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
                     ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
             ) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
@@ -305,6 +347,7 @@ internal class RawCamera(
                 val next = index.coerceIn(plan.exposureRange)
                 repeating?.let { applyExposure(it, next) }
                 repeatPreview()
+                if (current.exposureIndex != next) lastExposureChange = SystemClock.elapsedRealtime()
                 mutableState.value = current.copy(exposureIndex = next, error = null)
             } catch (error: CameraAccessException) {
                 failSession("Could not adjust capture exposure.", error)
@@ -439,7 +482,9 @@ internal class RawCamera(
     }
 
     private fun meteringRect(x: Float, y: Float, rotation: Int): MeteringRectangle? {
-        val active = plan.sensor.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        val active = plan.sensor.get(if (plan.distortionOff)
+            CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE
+        else CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
         val (sx, sy) = when (rotation) {
             90 -> y to (1 - x)
             180 -> (1 - x) to (1 - y)
@@ -460,57 +505,121 @@ internal class RawCamera(
         ), MeteringRectangle.METERING_WEIGHT_MAX)
     }
 
-    fun capture(recipe: Recipe, rotation: Int) {
+    fun capture(recipe: Recipe, rotation: Int, meter: ViewfinderMeter.Shot) {
         val started = SystemClock.elapsedRealtime()
         cameraThread.post {
-            val camera = device ?: return@post
-            val activeSession = session ?: return@post
-            val output = reader ?: return@post
+            val camera = device
+            val activeSession = session
+            val output = reader
             val current = mutableState.value
-            if (!current.canShoot) return@post
-            val shot = Pending(recipe, rotation, started, System.currentTimeMillis(), current.exposureIndex)
+            if (camera == null || activeSession == null || output == null || !current.canShoot) {
+                return@post
+            }
+            val shot = Pending(recipe, rotation, started, System.currentTimeMillis(), current.exposureIndex,
+                meter, started - lastExposureChange >= 200L)
             pending = shot
             mutableState.value = current.copy(busy = true, error = null)
             try {
-                val still = request(camera, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                    addTarget(output.surface)
-                    repeating?.let { settings ->
-                        set(CaptureRequest.CONTROL_AF_MODE, settings.get(CaptureRequest.CONTROL_AF_MODE))
-                        set(CaptureRequest.CONTROL_AF_REGIONS, settings.get(CaptureRequest.CONTROL_AF_REGIONS))
-                        set(CaptureRequest.CONTROL_AE_REGIONS, settings.get(CaptureRequest.CONTROL_AE_REGIONS))
-                        if (current.focusLock == FocusLock.Locked) set(CaptureRequest.CONTROL_AE_LOCK, true)
-                    }
-                }
-                activeSession.capture(still.build(), object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                        if (pending !== shot) return
-                        val physical = plan.physicalId
-                        @Suppress("DEPRECATION")
-                        val metadata = when {
-                            physical == null -> result
-                            Build.VERSION.SDK_INT >= 31 -> result.physicalCameraTotalResults[physical]
-                                ?: result.physicalCameraResults[physical]
-                            else -> result.physicalCameraResults[physical]
-                        }
-                        if (metadata == null) {
-                            failCapture("Camera returned no capture metadata for RAW sensor $physical.")
-                            return
-                        }
-                        shot.result = metadata
-                        saveWhenPaired(shot)
-                    }
-
-                    override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                        if (pending === shot) failCapture("RAW capture failed (reason ${failure.reason}).")
-                    }
-                }, cameraThread)
-                cameraThread.postDelayed({
-                    if (pending === shot) failCapture("Timed out waiting for a matching RAW buffer and sensor metadata.")
-                }, 6_000)
+                submitStill(shot, camera, activeSession, output, referenceReader?.surface)
             } catch (error: Exception) {
                 failCapture("The RAW capture request failed.", error)
+                return@post
+            }
+            cameraThread.postDelayed({
+                if (pending === shot) {
+                    failCapture("Timed out waiting for a matching RAW buffer and sensor metadata.")
+                }
+            }, 6_000)
+        }
+    }
+
+    private fun submitStill(
+        shot: Pending,
+        camera: CameraDevice,
+        activeSession: CameraCaptureSession,
+        output: ImageReader,
+        reference: Surface?,
+    ) {
+        val attempt = ++shot.attempt
+        fun isCurrent() = pending === shot && shot.attempt == attempt
+        fun retryRawOnly(error: Exception? = null) {
+            if (!isCurrent()) return
+            shot.image?.close()
+            shot.image = null
+            shot.result = null
+            if (reference == null) {
+                failCapture("The RAW capture request failed.", error)
+            } else {
+                shot.reference.reject()
+                submitStill(shot, camera, activeSession, output, reference = null)
             }
         }
+        if (reference != null) shot.reference.request()
+        try {
+            val still = request(camera, CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(output.surface)
+                reference?.let(::addTarget)
+                repeating?.let { settings ->
+                    set(CaptureRequest.CONTROL_AF_MODE, settings.get(CaptureRequest.CONTROL_AF_MODE))
+                    set(CaptureRequest.CONTROL_AF_REGIONS, settings.get(CaptureRequest.CONTROL_AF_REGIONS))
+                    set(CaptureRequest.CONTROL_AE_REGIONS, settings.get(CaptureRequest.CONTROL_AE_REGIONS))
+                    if (mutableState.value.focusLock == FocusLock.Locked) set(CaptureRequest.CONTROL_AE_LOCK, true)
+                }
+            }
+            activeSession.capture(still.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    if (!isCurrent()) return
+                    val physical = plan.physicalId
+                    @Suppress("DEPRECATION")
+                    val metadata = when {
+                        physical == null -> result
+                        Build.VERSION.SDK_INT >= 31 -> result.physicalCameraTotalResults[physical]
+                            ?: result.physicalCameraResults[physical]
+                        else -> result.physicalCameraResults[physical]
+                    }
+                    if (metadata == null) {
+                        retryRawOnly()
+                        return
+                    }
+                    shot.result = metadata
+                    saveWhenPaired(shot)
+                }
+
+                override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
+                    if (!isCurrent()) return
+                    when (target) {
+                        reference -> {
+                            shot.reference.reject()
+                            saveWhenPaired(shot)
+                        }
+                        output.surface -> retryRawOnly(IllegalStateException("Camera lost the RAW buffer."))
+                    }
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    retryRawOnly(IllegalStateException("Capture reason ${failure.reason}"))
+                }
+            }, cameraThread)
+        } catch (error: Exception) {
+            retryRawOnly(error)
+        }
+    }
+
+    private fun cropAtCapture(metadata: CaptureResult): SensorBounds {
+        val rawArea = plan.sensor.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+            ?: plan.sensor.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?: return FullSensor
+        val distortion = metadata.get(CaptureResult.DISTORTION_CORRECTION_MODE)
+        // Crop coordinates with distortion correction enabled are in a different space.
+        val region = metadata.get(CaptureResult.SCALER_CROP_REGION)
+            ?.takeIf { distortion == CameraMetadata.DISTORTION_CORRECTION_MODE_OFF ||
+                distortion == null && plan.distortionOff }
+            ?: rawArea
+        return finderCrop(
+            SensorBounds(rawArea.left, rawArea.top, rawArea.right, rawArea.bottom),
+            SensorBounds(region.left, region.top, region.right, region.bottom),
+            plan.preview.width.toDouble() / plan.preview.height,
+        )
     }
 
     private fun receiveImage(source: ImageReader) {
@@ -519,6 +628,21 @@ internal class RawCamera(
         if (shot == null) { image.close(); return }
         shot.image?.close()
         shot.image = image
+        saveWhenPaired(shot)
+    }
+
+    private fun receiveReference(source: ImageReader) {
+        val image = source.acquireNextImage() ?: return
+        val shot = pending
+        if (shot == null) { image.close(); return }
+        val timestamp = image.timestamp
+        val stats = image.use {
+            runCatching { sampleReference(it) }.getOrElse { error ->
+                android.util.Log.w(TAG, "Could not sample the processed reference frame", error)
+                null
+            }
+        }
+        shot.reference.offer(timestamp, stats)
         saveWhenPaired(shot)
     }
 
@@ -533,6 +657,18 @@ internal class RawCamera(
         }
         if (timestamp == null || image.timestamp != timestamp) {
             failCapture("RAW buffer timestamp does not match the selected sensor metadata.")
+            return
+        }
+        if (!shot.referenceWaitElapsed && shot.reference.shouldWait(timestamp)) {
+            if (!shot.referenceWaitScheduled) {
+                shot.referenceWaitScheduled = true
+                cameraThread.postDelayed({
+                    if (pending === shot) {
+                        shot.referenceWaitElapsed = true
+                        saveWhenPaired(shot)
+                    }
+                }, REFERENCE_WAIT_MS)
+            }
             return
         }
         var staging: Asset? = null
@@ -553,10 +689,21 @@ internal class RawCamera(
                     output.fd.sync()
                 }
             }
-            val asset = store.commit(directory, shot.recipe, CaptureMetadata(
+            val matched = shot.reference.matching(timestamp)?.stats
+            val reading = chooseReference(shot.meter.before, matched, shot.exposureSettled)
+            val capture = CaptureMetadata(
                 shot.time, SystemClock.elapsedRealtime() - shot.start, plan.sensorId,
                 image.width, image.height, shot.exposureIndex, plan.exposureStep,
-            ))
+                reading?.levels.orEmpty(),
+                metadata.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100,
+                pairedReference = matched != null && reading === matched,
+                referenceStatus = shot.reference.status(timestamp),
+                finderCrop = cropAtCapture(metadata),
+                neutralBalance = reading?.neutralBalance.orEmpty(),
+                channelLevels = reading?.channelLevels.orEmpty(),
+                regions = reading?.regions.orEmpty(),
+            )
+            val asset = store.commit(directory, shot.recipe, capture)
             main.execute { onPicture(asset) }
         } catch (error: Exception) {
             staging?.let(store::discard)
@@ -598,12 +745,18 @@ internal class RawCamera(
         session = null
         device?.let(::closeDevice)
         device = null
-        reader?.close()
-        reader = null
+        closeReaders()
         preview = null
         repeating = null
         mutableState.value = mutableState.value.copy(ready = false, focusLock = FocusLock.Unlocked, focusNotice = null)
         notifyClosed()
+    }
+
+    private fun closeReaders() {
+        reader?.close()
+        reader = null
+        referenceReader?.close()
+        referenceReader = null
     }
 
     private fun closeDevice(camera: CameraDevice) {
@@ -619,10 +772,19 @@ internal class RawCamera(
 
     private class Pending(
         val recipe: Recipe, val rotation: Int, val start: Long, val time: Long, val exposureIndex: Int,
+        val meter: ViewfinderMeter.Shot,
+        val exposureSettled: Boolean,
     ) {
         var result: CaptureResult? = null
         var image: Image? = null
+        val reference = StillReference()
+        var attempt = 0
+        var referenceWaitScheduled = false
+        var referenceWaitElapsed = false
     }
 
-    private companion object { const val TAG = "FieldRawCamera" }
+    private companion object {
+        const val TAG = "FieldRawCamera"
+        const val REFERENCE_WAIT_MS = 150L
+    }
 }

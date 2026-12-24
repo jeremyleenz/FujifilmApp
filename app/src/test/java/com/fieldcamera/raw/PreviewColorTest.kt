@@ -22,7 +22,21 @@ class PreviewColorTest {
     }
 
     @Test
-    fun bothPreviewsPreserveAlpha() {
+    fun warmSeparatesRedAndBlueAndMonochromeHasEqualChannels() {
+        val warm = apply(previewColorMatrix(Look.Warm), 128f, 128f, 128f)
+        val muted = apply(previewColorMatrix(Look.Muted), 128f, 128f, 128f)
+        assertTrue(warm[0] > muted[0] && warm[2] < muted[2])
+        val mono = previewColorMatrix(Look.Monochrome)
+        val red = apply(mono, 255f, 0f, 0f)
+        val blue = apply(mono, 0f, 0f, 255f)
+        assertTrue(red[0] > blue[0])
+        for (pixel in listOf(red, blue)) {
+            assertTrue(pixel[0] == pixel[1] && pixel[1] == pixel[2])
+        }
+    }
+
+    @Test
+    fun allPreviewsPreserveAlpha() {
         for (look in Look.entries) {
             val matrix = previewColorMatrix(look)
             assertEquals(listOf(0f, 0f, 0f, 1f, 0f), matrix.slice(15..19))

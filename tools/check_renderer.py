@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-def fixture(path, orientation, width=640, height=480):
+def fixture(path, orientation, width=640, height=480, shading=None):
     tags = {}
 
     def tag(number, kind, *values):
@@ -46,6 +46,13 @@ def fixture(path, orientation, width=640, height=480):
     tag(50728, 5, (1, 1), (1, 1), (1, 1))
     tag(50778, 3, 21)
     tag(50829, 4, 0, 0, height, width)
+
+    if shading is not None:
+        # Two-by-two gain grid for the red CFA sites. DNG opcodes are big endian.
+        gain_map = struct.pack(">10I4dI4f", 0, 0, height, width, 0, 1, 2, 2, 2, 2,
+                               1.0, 1.0, 0.0, 0.0, 1, *shading)
+        opcode = struct.pack(">5I", 1, 9, 0x01030000, 1, len(gain_map)) + gain_map
+        tags[51009] = (7, len(opcode), opcode)
 
     payload = bytearray()
     end_ifd = 8 + 2 + len(tags) * 12 + 4
@@ -95,10 +102,11 @@ def main():
         fixture(source, orientation=1)
         original = sha256(source.read_bytes()).hexdigest()
 
-        def render(name, look=0, strength=1, edge=0, input_file=source, colour=0, tone=0, ev=0, version=1):
+        def render(name, look=0, strength=1, edge=0, input_file=source, colour=0, tone=0, ev=0, version=1, light=(), crop=()):
             output = folder / f"{name}.jpg"
             result = subprocess.check_output([
-                tool, input_file, output, str(look), str(colour), str(tone), str(strength), str(ev), str(edge), str(version)
+                tool, input_file, output, str(look), str(colour), str(tone), str(strength), str(ev), str(edge), str(version),
+                *map(str, light), *map(str, crop),
             ], text=True).split()
             width, height, elapsed = map(int, result)
             assert jpeg_size(output) == (width, height)
@@ -133,11 +141,52 @@ def main():
         assert muted_zero.read_bytes() == base != zero_a.read_bytes()
         assert muted_half.read_bytes() not in (base, muted_full.read_bytes())
         assert muted_full.read_bytes() == muted_legacy.read_bytes()
+        base_v5 = render("base-v5", version=5, strength=0, ev=-0.7).read_bytes()
+        outputs = set()
+        for look, name in enumerate(("natural", "muted", "warm", "mono")):
+            full = render(name + "-v5", look=look, version=5).read_bytes()
+            assert full == render(name + "-v5-reopened", look=look, version=5).read_bytes()
+            assert full not in outputs
+            outputs.add(full)
+            zero = render(name + "-zero-v5", look=look, version=5, strength=0, ev=-0.7, colour=1, tone=-1)
+            assert zero.read_bytes() == base_v5
+        light = (3, 75, 96, 116, 135, 154, 173, 193, 215, 237)
+        matched = render("matched", look=3, version=5, light=light).read_bytes()
+        assert matched != full
+        assert matched == render("matched-reopen", look=3, version=5, light=light).read_bytes()
+        assert full == render("invalid-meter", look=3, version=5, light=(3,) + (0,) * 9).read_bytes()
+        uncorrected = render("unshaded", version=5).read_bytes()
+        for name, gains in (
+            ("unity", (1., 1., 1., 1.)),
+            ("shaded", (1., 1.5, 1., 1.5)),
+            ("invalid-shading", (1., 1., float("nan"), 1.)),
+        ):
+            shaded = folder / (name + ".dng")
+            fixture(shaded, orientation=1, shading=gains)
+            rendered = render(name, input_file=shaded, version=5).read_bytes()
+            assert (rendered != uncorrected) == (name == "shaded")
+            assert rendered == render(name + "-reopen", input_file=shaded, version=5).read_bytes()
+        warm = render("warm-v6", look=2, version=6, light=light).read_bytes()
+        assert warm == render("warm-v6-reopened", look=2, version=6, light=light).read_bytes()
+        assert warm != render("natural-v6", version=6, light=light).read_bytes()
+        crop = (100000, 100000, 900000, 900000)
+        framed = render("framed", look=2, version=6, light=light, crop=crop)
+        assert jpeg_size(framed) == (512, 384)
+        assert jpeg_size(render("framed-editor", look=2, version=6, light=light, crop=crop, edge=256)) == (256, 192)
+        channels = (12, 21, 33, 42, 60, 88, 105, 126, 138, 151, 179, 201, 217, 233, 249) * 3
+        reference = (0, 0, 1000000, 1000000) + channels
+        calibrated = render("matched-v7", version=7, light=light, crop=reference).read_bytes()
+        assert calibrated == render("matched-v7-reopen", version=7, light=light, crop=reference).read_bytes()
+        assert calibrated != render("matched-v7-warm", look=2, version=7, light=light, crop=reference).read_bytes()
+        fallback = render("v7-fallback", version=7, light=light).read_bytes()
+        assert calibrated != fallback
+        assert fallback == render("v7-invalid", version=7, light=light, crop=reference[:-1] + (511,)).read_bytes()
         preview = render("preview", edge=180)
         assert jpeg_size(preview) == (180, 135)
         portrait = folder / "portrait.dng"
         fixture(portrait, orientation=6)
         assert jpeg_size(render("portrait", input_file=portrait)) == (480, 640)
+        assert jpeg_size(render("framed-portrait", input_file=portrait, version=6, light=light, crop=crop)) == (384, 512)
         bad = folder / "missing.jpg"
         args = [tool, a, bad, "0", "0", "0", "1", "0", "0"]
         assert subprocess.run(args, capture_output=True).returncode != 0 and not bad.exists()

@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.fieldcamera.app.formatExposure
 import kotlin.math.roundToInt
 
 @Composable
@@ -95,7 +96,7 @@ internal fun EditorLayout(
 }
 
 @Composable
-internal fun LookOption(look: Look, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun LookOption(look: Look, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier.heightIn(min = 48.dp)
             .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
@@ -103,7 +104,7 @@ internal fun LookOption(look: Look, selected: Boolean, enabled: Boolean, modifie
             .background(if (selected) Amber.copy(alpha = 0.14f) else Color.Transparent, MaterialTheme.shapes.small),
         contentAlignment = Alignment.Center,
     ) {
-        Text(look.label, color = if (selected) Amber else Paper, style = MaterialTheme.typography.labelLarge)
+        Text(look.shortLabel, color = if (selected) Amber else Paper, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -120,6 +121,7 @@ internal fun EditorControls(
     comparing: Boolean,
     onCompare: (Boolean) -> Unit,
     onEdit: (Recipe) -> Unit,
+    captureEv: Double = 0.0,
 ) {
     var tool by rememberSaveable { mutableStateOf(Tool.Strength) }
     val editable = enabled && !comparing
@@ -132,14 +134,14 @@ internal fun EditorControls(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(Modifier.weight(1.25f).selectableGroup()) {
+            Row(Modifier.weight(1f).selectableGroup()) {
                 Look.entries.forEach { look ->
-                    LookOption(look, draft.look == look, editable, Modifier.weight(1f)) {
+                    LookOption(look, draft.look == look, editable, Modifier.weight(if (look == Look.Natural) 1.15f else 1f)) {
                         onEdit(draft.withStyle(look = look))
                     }
                 }
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Box(Modifier.width(76.dp), contentAlignment = Alignment.CenterEnd) {
                 HoldToCompareButton(enabled, comparing, onCompare)
             }
         }
@@ -162,11 +164,19 @@ internal fun EditorControls(
                         onEdit(draft.withStyle(colour = colour, tone = tone))
                     }
                 }
-                Tool.Exposure -> AdjustmentSlider(
-                    label = "Editing exposure", value = draft.editingEv, range = -2f..2f,
-                    reading = String.format(LocalLocale.current.platformLocale, "%+.1f EV", draft.editingEv),
-                    start = "−2", end = "+2", enabled = editable,
-                ) { onEdit(draft.copy(editingEv = it)) }
+                Tool.Exposure -> {
+                    val locale = LocalLocale.current.platformLocale
+                    val captured = formatExposure(captureEv, locale)
+                    val adjustment = formatExposure(draft.editingEv.toDouble(), locale)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Captured at $captured EV", color = Paper.copy(alpha = 0.74f),
+                            style = MaterialTheme.typography.labelMedium)
+                        AdjustmentSlider(
+                            label = "Edit exposure adjustment", value = draft.editingEv, range = -4f..4f,
+                            reading = "Edit $adjustment EV", start = "−4", end = "+4", enabled = editable,
+                        ) { onEdit(draft.copy(editingEv = it)) }
+                    }
+                }
             }
         }
         Row(Modifier.fillMaxWidth().selectableGroup()) {
@@ -268,12 +278,12 @@ private fun HoldToCompareButton(enabled: Boolean, active: Boolean, onActiveChang
                     }
                 })
             }
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(vertical = 4.dp)
             .background(if (active) Amber.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface, shape)
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text("Hold to compare", color = tint, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+        Text("Hold to compare", color = tint, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -282,7 +292,11 @@ private fun StylePad(recipe: Recipe, enabled: Boolean, onAdjust: (Float, Float) 
     val adjust by rememberUpdatedState(onAdjust)
     val locale = LocalLocale.current.platformLocale
     val shape = MaterialTheme.shapes.medium
-    val gradient = Brush.horizontalGradient(listOf(Color(0xFF22313E), Color(0xFF242624), Color(0xFF403125)))
+    val mono = recipe.look == Look.Monochrome
+    val gradient = Brush.horizontalGradient(
+        if (mono) listOf(Color(0xFF1C2635), Color(0xFF242424), Color(0xFF422827))
+        else listOf(Color(0xFF22313E), Color(0xFF242624), Color(0xFF403125)),
+    )
     Box(
         Modifier.fillMaxSize().clip(shape).background(gradient)
             .border(1.dp, Paper.copy(alpha = 0.14f), shape)
@@ -290,8 +304,8 @@ private fun StylePad(recipe: Recipe, enabled: Boolean, onAdjust: (Float, Float) 
                 contentDescription = "Colour and tone"
                 stateDescription = String.format(locale, "Colour %+.1f, tone %+.1f", recipe.colour, recipe.tone)
                 if (enabled) customActions = listOf(
-                    CustomAccessibilityAction("Warmer") { adjust((recipe.colour + 0.1f).coerceAtMost(1f), recipe.tone); true },
-                    CustomAccessibilityAction("Cooler") { adjust((recipe.colour - 0.1f).coerceAtLeast(-1f), recipe.tone); true },
+                    CustomAccessibilityAction(if (mono) "Lighten reds" else "Warmer") { adjust((recipe.colour + 0.1f).coerceAtMost(1f), recipe.tone); true },
+                    CustomAccessibilityAction(if (mono) "Lighten blues" else "Cooler") { adjust((recipe.colour - 0.1f).coerceAtLeast(-1f), recipe.tone); true },
                     CustomAccessibilityAction("More contrast") { adjust(recipe.colour, (recipe.tone + 0.1f).coerceAtMost(1f)); true },
                     CustomAccessibilityAction("Less contrast") { adjust(recipe.colour, (recipe.tone - 0.1f).coerceAtLeast(-1f)); true },
                 )
@@ -299,8 +313,8 @@ private fun StylePad(recipe: Recipe, enabled: Boolean, onAdjust: (Float, Float) 
     ) {
         val labelStyle = MaterialTheme.typography.labelSmall
         val labelColor = Paper.copy(alpha = 0.75f)
-        Text("Cool", Modifier.align(Alignment.CenterStart).padding(start = 10.dp), color = labelColor, style = labelStyle)
-        Text("Warm", Modifier.align(Alignment.CenterEnd).padding(end = 10.dp), color = labelColor, style = labelStyle)
+        Text(if (mono) "Blue" else "Cooler", Modifier.align(Alignment.CenterStart).padding(start = 10.dp), color = labelColor, style = labelStyle)
+        Text(if (mono) "Red" else "Warmer", Modifier.align(Alignment.CenterEnd).padding(end = 10.dp), color = labelColor, style = labelStyle)
         Text("Contrast", Modifier.align(Alignment.TopCenter).padding(top = 4.dp), color = labelColor, style = labelStyle)
         Text("Soft", Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp), color = labelColor, style = labelStyle)
         Canvas(

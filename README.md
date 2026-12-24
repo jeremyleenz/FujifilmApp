@@ -4,10 +4,18 @@ Field Camera is a rear-camera Android app built with Kotlin, Compose, and Materi
 
 ## Shoot and edit
 
-1. Tap **Natural** or **Muted** beside the shutter to preview a look. Swipe the EV dial above the shutter to adjust capture exposure, or tap it to reset.
+1. Tap **Look** beside the shutter and choose **Natural**, **Muted**, **Warm**, or **Monochrome**. The viewfinder previews the selected look. Swipe the EV dial above the shutter to adjust capture exposure, or tap it to reset.
 2. Tap the viewfinder to focus and meter. Brief brackets mark your tap. On supported cameras, hold until **AE/AF lock** appears and recompose. Tap again to release the lock and meter at the new point.
 3. Press the shutter. With RAW available, Field Camera saves one editable photograph and opens it in the editor. Pick a look and tap **Strength**, **Colour & tone**, or **Exposure** to adjust it. Use **Hold to compare** to see Base at 0% style strength and the same editing exposure. Release to return to your edit. Use **More** to restore the capture, view details, or delete the photo.
 4. Tap **Done** to save your edits and return. To make a separate file, choose **Export → Save JPEG copy** or **Export → Save original DNG**. Tap **Share** in the confirmation or **Share last export** in the Export menu. Reopen the photo from the gallery to continue editing.
+
+The viewfinder runs the same look parameters as the RAW editor on Android 13 and later. New RAW captures measure colour and tone from the ungraded viewfinder at the shutter. **More → Photo details** shows **Colour and tone from viewfinder** when that reading is used. **Colour and tone from still frame** means the camera provided a processed reference with the same timestamp as the RAW. The app keeps a small grid of average colours in private capture metadata. **Regional correction applied** means the editor aligned those readings with the DNG and found that the adjustment improved its check on separate regions. **Global correction only** means the regional check did not pass. Both paths use the DNG for detail. Motion, local tone mapping and sensor noise can still make the two views differ.
+
+**Exposure** in the editor adjusts the developed photo by up to ±4 EV. The **Captured at** readout shows the exposure compensation from the camera dial. An edit adjustment of +0.0 EV uses that capture as the starting point. The RAW renderer also uses compatible DNG lens shading maps when reopening photos.
+
+In the editor, **Mono** is short for Monochrome. Its **Colour & tone** pad acts like a colour filter on black-and-white film. Drag towards **Red** to lighten reds relative to blues, or towards **Blue** for the reverse. At full strength the output stays greyscale. Lower strengths blend colour back in.
+
+Existing photos reopen with their saved rendering. The new colour calibration requires measurements taken at capture, so use a new photo to evaluate it. **More → Restore capture** returns to the original look and rendering version.
 
 JPEG fallback saves a JPEG immediately to `Pictures/Field Camera` through MediaStore. Its thumbnail opens the JPEG in a photo viewer. Tap **JPEG only** for details, access to your RAW gallery, or **Retry RAW** after a session failure.
 

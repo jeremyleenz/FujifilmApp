@@ -11,6 +11,10 @@ import java.util.UUID
 internal enum class Look(val id: String, val label: String, val nativeId: Int) {
     Natural("natural", "Natural", 0),
     Muted("muted", "Muted", 1),
+    Warm("warm", "Warm", 2),
+    Monochrome("monochrome", "Monochrome", 3);
+
+    val shortLabel: String get() = if (this == Monochrome) "Mono" else label
 }
 
 internal data class Recipe(
@@ -23,8 +27,12 @@ internal data class Recipe(
 ) {
     init {
         require(lookVersion in 1..CURRENT_LOOK_VERSION)
-        require(colour in -1f..1f && tone in -1f..1f && strength in 0f..1f && editingEv in -2f..2f)
+        require(lookVersion >= 5 || look == Look.Natural || look == Look.Muted)
+        require(colour in -1f..1f && tone in -1f..1f && strength in 0f..1f && editingEv in -4f..4f)
     }
+
+    // Compare with the same RAW exposure calibration that the saved edit uses.
+    fun base() = Recipe(lookVersion = maxOf(4, lookVersion), strength = 0f, editingEv = editingEv)
 
     fun withStyle(
         look: Look = this.look,
@@ -36,7 +44,9 @@ internal data class Recipe(
             return this
         }
         return copy(
-            look = look, colour = colour, tone = tone, strength = strength, lookVersion = CURRENT_LOOK_VERSION,
+            look = look, colour = colour, tone = tone, strength = strength,
+            // Adjusting a slider on an old photo must not change its exposure calibration.
+            lookVersion = if (look != this.look) maxOf(5, lookVersion) else maxOf(4, lookVersion),
         )
     }
 
@@ -51,7 +61,7 @@ internal data class Recipe(
     }
 
     companion object {
-        const val CURRENT_LOOK_VERSION = 4
+        const val CURRENT_LOOK_VERSION = 8
 
         fun read(file: File): Recipe {
             val p = properties(file)
@@ -76,7 +86,16 @@ internal data class CaptureMetadata(
     val height: Int,
     val exposureIndex: Int,
     val exposureStep: Double,
+    val finderLevels: List<Int> = emptyList(),
+    val postRawBoost: Int = 100,
+    val pairedReference: Boolean = false,
+    val finderCrop: SensorBounds = FullSensor,
+    val neutralBalance: List<Int> = emptyList(),
+    val referenceStatus: ReferenceStatus? = null,
+    val channelLevels: List<Int> = emptyList(),
+    val regions: List<Int> = emptyList(),
 ) {
+    val captureEv: Double get() = exposureIndex * exposureStep
     fun encode() = buildString {
         appendLine("timeMs=$timeMs")
         appendLine("captureMs=$captureMs")
@@ -85,6 +104,14 @@ internal data class CaptureMetadata(
         appendLine("height=$height")
         appendLine("exposureIndex=$exposureIndex")
         appendLine("exposureStep=$exposureStep")
+        if (finderLevels.isNotEmpty()) appendLine("finderLevels=" + finderLevels.joinToString(","))
+        appendLine("postRawBoost=$postRawBoost")
+        if (channelLevels.isNotEmpty()) appendLine("channelLevels=" + channelLevels.joinToString(","))
+        if (regions.isNotEmpty()) appendLine("regions=" + regions.joinToString("") { it.toString(16).padStart(6, '0') })
+        if (pairedReference) appendLine("pairedReference=true")
+        referenceStatus?.let { appendLine("referenceStatus=${it.name}") }
+        if (finderCrop != FullSensor) appendLine("finderCrop=" + finderCrop.values.joinToString(","))
+        if (neutralBalance.isNotEmpty()) appendLine("neutralBalance=" + neutralBalance.joinToString(","))
     }
 
     companion object {
@@ -98,6 +125,15 @@ internal data class CaptureMetadata(
                 p.getProperty("height").toInt(),
                 p.getProperty("exposureIndex").toInt(),
                 p.getProperty("exposureStep").toDouble(),
+                validDeciles(p.getProperty("finderLevels", "").split(',').map { it.toIntOrNull() ?: -1 }),
+                p.getProperty("postRawBoost")?.toIntOrNull() ?: 100,
+                p.getProperty("pairedReference") == "true",
+                SensorBounds.read(p.getProperty("finderCrop")),
+                p.getProperty("neutralBalance", "").split(',').mapNotNull(String::toIntOrNull)
+                    .takeIf { it.size == 2 && it.all { ratio -> ratio in 800..1250 } }.orEmpty(),
+                ReferenceStatus.entries.firstOrNull { it.name == p.getProperty("referenceStatus") },
+                validChannelLevels(p.getProperty("channelLevels", "").split(',').map { it.toIntOrNull() ?: -1 }),
+                readRegions(p.getProperty("regions")),
             )
         }
     }
